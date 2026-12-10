@@ -49,6 +49,8 @@
   select { padding: 12px 14px; font-size: 14px; }
   .grid-audio { display: grid; grid-template-columns: 1fr; gap: 24px; }
   @media (min-width: 1024px) { .grid-audio { grid-template-columns: 2fr 1fr; } }
+  .grid-audio > * { min-width: 0; }
+  .card, #historyList, .hist-item { min-width: 0; }
   .stack > * + * { margin-top: 24px; }
   .stack-sm > * + * { margin-top: 20px; }
   .engine-row { display: flex; gap: 8px; }
