@@ -882,6 +882,15 @@ window.addEventListener('appinstalled', () => { $('installBtn').style.display = 
 
 /* ================= SERVICE WORKER ================= */
 if ('serviceWorker' in navigator) {
+  // When an updated service worker takes over, reload once so the new
+  // version shows immediately instead of on some later visit.
+  const hadController = !!navigator.serviceWorker.controller;
+  let swRefreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || swRefreshing) return;
+    swRefreshing = true;
+    location.reload();
+  });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('SW register failed', e));
   });
