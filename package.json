@@ -1,5 +1,8 @@
 {
   "name": "achan-ai-studio",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
 }

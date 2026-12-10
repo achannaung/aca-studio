@@ -64,6 +64,8 @@
   .engine-btn.sel-nara small { color: #f59e0b; }
   .engine-btn.sel-gemini { background: rgba(30,41,59,1); border-color: rgba(6,182,212,.55); color: #a5f3fc; }
   .engine-btn.sel-gemini small { color: #22d3ee; }
+  .engine-btn.sel-edge { background: rgba(30,41,59,1); border-color: rgba(16,185,129,.55); color: #a7f3d0; }
+  .engine-btn.sel-edge small { color: #34d399; }
   .voice-list {
     display: flex; flex-direction: column; gap: 8px; max-height: 168px; overflow-y: auto;
     background: rgba(2,6,23,.5); padding: 8px; border-radius: 12px; border: 1px solid #1e293b;
@@ -76,6 +78,7 @@
   .voice-item:hover { background: #1e293b; }
   .voice-item.sel { background: #1e293b; border-color: rgba(6,182,212,.5); }
   .voice-item.sel-nara { background: #1e293b; border-color: rgba(245,158,11,.55); }
+  .voice-item.sel-edge { background: #1e293b; border-color: rgba(16,185,129,.55); }
   .voice-item .vname { font-weight: 700; font-size: 14px; color: #e2e8f0; }
   .voice-item .vdesc { font-size: 10px; color: #94a3b8; margin-top: 2px; }
   .badge { font-size: 9px; padding: 2px 6px; border-radius: 6px; margin-left: 6px; vertical-align: middle; }
@@ -83,6 +86,7 @@
   .badge-f { background: rgba(236,72,153,.1); color: #f472b6; border: 1px solid rgba(236,72,153,.25); }
   .check { color: #22d3ee; font-weight: 900; }
   .check-nara { color: #f59e0b; font-weight: 900; }
+  .check-edge { color: #34d399; font-weight: 900; }
   .chip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chip {
     padding: 9px 6px; border-radius: 12px; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -200,7 +204,7 @@
 
   <header class="top">
     <h1>🎙️ AChan AI Studio</h1>
-    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့) နှင့် Gemini</p>
+    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS</p>
     <button id="installBtn" type="button">📲 App အဖြစ် သွင်းမည် (Install)</button>
   </header>
 
@@ -228,6 +232,7 @@
             <div class="engine-row">
               <button class="engine-btn sel-nara" id="engineNara" type="button">🆓 Nara Mini (Free)<small>Key မလို · မြန်မာ အသံ ၄ ခု</small></button>
               <button class="engine-btn" id="engineGemini" type="button">✨ Gemini<small>Server key သုံးသည်</small></button>
+              <button class="engine-btn" id="engineEdge" type="button">🌐 Edge TTS<small>Microsoft · Thiha/Nilar</small></button>
             </div>
           </div>
 
@@ -270,6 +275,20 @@
             <div>
               <label class="lbl">⏩ အမြန်နှုန်း</label>
               <div class="row-flex" id="speedRow"></div>
+            </div>
+          </div>
+
+          <!-- EDGE CONTROLS -->
+          <div id="edgeControls" class="stack-sm hidden">
+            <div>
+              <label class="lbl">🎤 အသံသရုပ်ဆောင် (Edge)</label>
+              <div class="voice-list" id="edgeVoiceList"></div>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div class="t-text">Microsoft Edge online အသံများ</div>
+                <div class="t-sub">Thiha (ကျား) · Nilar (မ) — Key မလို၊ အင်တာနက် လိုပါသည်</div>
+              </div>
             </div>
           </div>
 
@@ -317,6 +336,10 @@ const NARA_VOICES = [
   { id: 'thazin', name: 'Thazin', gender: 'Female', mmGender: 'မ', desc: 'အမျိုးသမီး အသံ' },
   { id: 'ko-banyar', name: 'Ko Banyar', gender: 'Male', mmGender: 'ကျား', desc: 'အမျိုးသား အသံ' },
   { id: 'htet-myat', name: 'Htet Myat', gender: 'Male', mmGender: 'ကျား', desc: 'အမျိုးသား အသံ' }
+];
+const EDGE_VOICES = [
+  { id: 'thiha', name: 'Thiha', gender: 'Male', mmGender: 'ကျား', desc: 'Microsoft Edge · အမျိုးသား အသံ' },
+  { id: 'nilar', name: 'Nilar', gender: 'Female', mmGender: 'မ', desc: 'Microsoft Edge · အမျိုးသမီး အသံ' }
 ];
 const EMOTIONS = [
   { id: 'Neutral', label: 'ပုံမှန်', emoji: '😐' },
@@ -456,9 +479,10 @@ function showError(boxId, message, onRetry) {
 function hideError(boxId) { $(boxId).classList.remove('show'); }
 
 /* ================= STATE ================= */
-let engine = 'nara'; // 'nara' | 'gemini'
+let engine = 'nara'; // 'nara' | 'gemini' | 'edge'
 let naraVoice = 'shoon';
 let geminiVoice = 'Charon';
+let edgeVoice = 'thiha';
 let selEmotion = 'Neutral';
 let selSpeed = 'normal';
 let audioCtx = null;
@@ -467,12 +491,15 @@ let currentAudioBlobUrl = null;
 /* ================= ENGINE SELECTOR ================= */
 $('engineNara').addEventListener('click', () => setEngine('nara'));
 $('engineGemini').addEventListener('click', () => setEngine('gemini'));
+$('engineEdge').addEventListener('click', () => setEngine('edge'));
 function setEngine(e) {
   engine = e;
   $('engineNara').className = 'engine-btn' + (e === 'nara' ? ' sel-nara' : '');
   $('engineGemini').className = 'engine-btn' + (e === 'gemini' ? ' sel-gemini' : '');
+  $('engineEdge').className = 'engine-btn' + (e === 'edge' ? ' sel-edge' : '');
   $('naraControls').classList.toggle('hidden', e !== 'nara');
   $('geminiControls').classList.toggle('hidden', e !== 'gemini');
+  $('edgeControls').classList.toggle('hidden', e !== 'edge');
 }
 
 /* ================= VOICE LISTS / CONTROLS ================= */
@@ -498,7 +525,7 @@ function renderVoiceList(elId, voices, selectedId, selClass, onPick) {
     btn.appendChild(left);
     if (v.id === selectedId) {
       const chk = document.createElement('span');
-      chk.className = selClass === 'sel-nara' ? 'check-nara' : 'check';
+      chk.className = selClass === 'sel-nara' ? 'check-nara' : selClass === 'sel-edge' ? 'check-edge' : 'check';
       chk.textContent = '✓';
       btn.appendChild(chk);
     }
@@ -508,7 +535,8 @@ function renderVoiceList(elId, voices, selectedId, selClass, onPick) {
 }
 function renderNaraVoices() { renderVoiceList('naraVoiceList', NARA_VOICES, naraVoice, 'sel-nara', (id) => { naraVoice = id; renderNaraVoices(); }); }
 function renderGeminiVoices() { renderVoiceList('geminiVoiceList', GEMINI_VOICES, geminiVoice, 'sel', (id) => { geminiVoice = id; renderGeminiVoices(); }); }
-renderNaraVoices(); renderGeminiVoices();
+function renderEdgeVoices() { renderVoiceList('edgeVoiceList', EDGE_VOICES, edgeVoice, 'sel-edge', (id) => { edgeVoice = id; renderEdgeVoices(); }); }
+renderNaraVoices(); renderGeminiVoices(); renderEdgeVoices();
 
 const styleSel = $('styleSelect');
 STYLES.forEach(s => {
@@ -577,6 +605,19 @@ async function fetchGeminiChunk(chunk) {
   const pcmBytes = base64ToBytes(data.audioBase64);
   return pcmToWavArrayBuffer(pcmBytes, data.sampleRate || 24000);
 }
+async function fetchEdgeChunk(chunk) {
+  const res = await fetch('/api/tts-edge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: chunk, voice: edgeVoice })
+  });
+  const data = await res.json().catch(() => null);
+  if (!data || !data.ok) {
+    throw new Error((data && data.message) ? data.message : ('Edge server အမှား (HTTP ' + res.status + ')'));
+  }
+  const bytes = base64ToBytes(data.audioBase64);
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
 async function fetchNaraChunk(chunk) {
   const startRes = await fetch('/api/tts-nara', {
     method: 'POST',
@@ -626,7 +667,7 @@ async function generateAudio() {
     for (let i = 0; i < chunks.length; i++) {
       progress.textContent = 'အပိုင်း ' + (i + 1) + '/' + chunks.length + ' ထုတ်နေသည်…' +
         (engine === 'nara' ? ' (အခမဲ့ server မို့ ခဏကြာနိုင်ပါတယ်)' : '');
-      const wavBuf = engine === 'nara' ? await fetchNaraChunk(chunks[i]) : await fetchGeminiChunk(chunks[i]);
+      const wavBuf = engine === 'nara' ? await fetchNaraChunk(chunks[i]) : engine === 'edge' ? await fetchEdgeChunk(chunks[i]) : await fetchGeminiChunk(chunks[i]);
       const decoded = await audioCtx.decodeAudioData(wavBuf);
       buffers.push(decoded);
     }
@@ -646,8 +687,8 @@ async function generateAudio() {
     $('playerCard').classList.add('show');
     // Save to history (IndexedDB, keeps the last 4).
     try {
-      const voiceObj = engine === 'nara' ? NARA_VOICES.find(v => v.id === naraVoice) : GEMINI_VOICES.find(v => v.id === geminiVoice);
-      const metaParts = [engine === 'nara' ? 'Nara Mini' : 'Gemini', voiceObj ? voiceObj.name : ''];
+      const voiceObj = engine === 'nara' ? NARA_VOICES.find(v => v.id === naraVoice) : engine === 'edge' ? EDGE_VOICES.find(v => v.id === edgeVoice) : GEMINI_VOICES.find(v => v.id === geminiVoice);
+      const metaParts = [engine === 'nara' ? 'Nara Mini' : engine === 'edge' ? 'Edge TTS' : 'Gemini', voiceObj ? voiceObj.name : ''];
       if (engine === 'gemini') {
         const st = STYLES.find(s => s.id === styleSel.value);
         if (st && st.id !== 'normal') metaParts.push(st.label);
