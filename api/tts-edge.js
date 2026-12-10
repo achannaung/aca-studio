@@ -1,6 +1,7 @@
 // AChan AI Studio — Microsoft Edge TTS (Vercel Function)
-// POST /api/tts-edge  { text, voice, rate, pitch }
+// POST /api/tts-edge  { text, voice, rate, pitch, normalize }
 //   voice: "thiha" | "nilar";  rate: 0.5–2 (default 1);  pitch: -100..+100 Hz (default 0)
+//   normalize: true → read numbers as Burmese words (150 → တစ်ရာ့ငါးဆယ်)
 // Speaks via the Edge "read aloud" WebSocket service (speech.platform.bing.com).
 // No API key needed. Returns { ok: true, audioBase64 (MP3), sampleRate } —
 // the same shape as tts-gemini.
@@ -241,6 +242,71 @@ export function prosodyAttrs(rate, pitch) {
   };
 }
 
+/* ================= Burmese number normalization =================
+   Converts digit tokens (Latin or Burmese digits) into Burmese number words
+   so Edge TTS reads them naturally: 150 → တစ်ရာ့ငါးဆယ်,
+   1990 → တစ်ထောင့်ကိုးရာ့ကိုးဆယ်, 3.14 → သုံးဒသမတစ်လေး, 50% → ငါးဆယ်ရာခိုင်နှုန်း.
+   The ့ (sandhi) form is used for ဆယ်/ရာ/ထောင် when a lower part follows.
+   Leading-zero tokens (phone-style, e.g. 0912…) are read digit by digit. */
+
+// Note: ရှစ် and the sandhi forms ထောင့် / ဆယ့် are written with \u escapes —
+// in canonical Myanmar encoding the dot-below (U+1037) precedes the asat
+// (U+103A), and literal typing can silently store the wrong order.
+const MM_DIGITS = ["သုည", "တစ်", "နှစ်", "သုံး", "လေး", "ငါး", "ခြောက်", "ခုနစ်", "ရှစ်", "ကိုး"];
+const MM_SANDHI_THAUNG = "ထောင\u1037\u103A"; // ထောင့်
+const MM_SANDHI_SAY = "ဆယ\u1037\u103A"; // ဆယ့်
+const MM_PLACES = [
+  [1e7, "ကုဋေ", null],
+  [1e6, "သန်း", null],
+  [1e5, "သိန်း", null],
+  [1e4, "သောင်း", null],
+  [1e3, "ထောင်", MM_SANDHI_THAUNG],
+  [1e2, "ရာ", "ရာ\u1037"],
+];
+
+export function burmeseIntToWords(n) {
+  if (n === 0) return MM_DIGITS[0];
+  let out = "";
+  let rem = n;
+  for (const [val, name, sandhiForm] of MM_PLACES) {
+    const coef = Math.floor(rem / val);
+    if (coef > 0) {
+      const rest = rem % val;
+      out += (coef < 10 ? MM_DIGITS[coef] : burmeseIntToWords(coef)) + (sandhiForm && rest > 0 ? sandhiForm : name);
+      rem = rest;
+    }
+  }
+  if (rem >= 10) {
+    const t = Math.floor(rem / 10);
+    const u = rem % 10;
+    out += MM_DIGITS[t] + (u > 0 ? MM_SANDHI_SAY + MM_DIGITS[u] : "ဆယ်");
+  } else if (rem > 0) {
+    out += MM_DIGITS[rem];
+  }
+  return out;
+}
+
+const MM_DIGIT_MAP = { "၀": "0", "၁": "1", "၂": "2", "၃": "3", "၄": "4", "၅": "5", "၆": "6", "၇": "7", "၈": "8", "၉": "9" };
+
+export function normalizeBurmeseNumbers(text) {
+  const latin = text.replace(/[၀-၉]/g, (ch) => MM_DIGIT_MAP[ch]);
+  return latin.replace(/(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(%)?/g, (match, intPart, fracPart, pct) => {
+    const digits = intPart.replace(/,/g, "");
+    let words;
+    if (!fracPart && digits.length > 1 && (digits[0] === "0" || digits.length > 15)) {
+      // Phone-style / very long tokens: read digit by digit.
+      words = digits.split("").map((d) => MM_DIGITS[Number(d)]).join("");
+    } else {
+      words = burmeseIntToWords(parseInt(digits, 10));
+      if (fracPart) {
+        words += "ဒသမ" + fracPart.slice(1).split("").map((d) => MM_DIGITS[Number(d)]).join("");
+      }
+    }
+    if (pct) words += "ရာခိုင်နှုန်း";
+    return words;
+  });
+}
+
 function synthesize(text, voiceName, prosody) {
   return new Promise((resolve, reject) => {
     const connectId = randomUUID().replace(/-/g, "");
@@ -358,13 +424,15 @@ export default async function handler(req, res) {
     typeof input.rate === "number" ? input.rate : Number(input.rate),
     typeof input.pitch === "number" ? input.pitch : Number(input.pitch)
   );
+  const spokenText = input.normalize === true ? normalizeBurmeseNumbers(text) : text;
 
   try {
-    const mp3 = await synthesize(text, voiceName, prosody);
+    const mp3 = await synthesize(spokenText, voiceName, prosody);
     return res.status(200).json({
       ok: true,
       voice: voiceName,
       prosody,
+      spokenText,
       audioBase64: mp3.toString("base64"),
       sampleRate: 24000,
     });

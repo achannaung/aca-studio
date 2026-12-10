@@ -303,6 +303,16 @@
             </div>
             <div class="toggle-row">
               <div>
+                <div class="t-text">ဂဏန်းများကို မြန်မာလို ဖတ်ပေးရန်</div>
+                <div class="t-sub">ဥပမာ — 150 → တစ်ရာ့ငါးဆယ်</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="edgeNormalizeToggle" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="toggle-row">
+              <div>
                 <div class="t-text">Microsoft Edge online အသံများ</div>
                 <div class="t-sub">Thiha (ကျား) · Nilar (မ) — Key မလို၊ အင်တာနက် လိုပါသည်</div>
               </div>
@@ -636,7 +646,7 @@ async function fetchEdgeChunk(chunk) {
   const res = await fetch('/api/tts-edge', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: chunk, voice: edgeVoice, rate: edgeRate, pitch: edgePitch })
+    body: JSON.stringify({ text: chunk, voice: edgeVoice, rate: edgeRate, pitch: edgePitch, normalize: $('edgeNormalizeToggle').checked })
   });
   const data = await res.json().catch(() => null);
   if (!data || !data.ok) {
