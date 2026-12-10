@@ -1,5 +1,6 @@
 // AChan AI Studio — Microsoft Edge TTS (Vercel Function)
-// POST /api/tts-edge  { text, voice }   voice: "thiha" | "nilar"
+// POST /api/tts-edge  { text, voice, rate, pitch }
+//   voice: "thiha" | "nilar";  rate: 0.5–2 (default 1);  pitch: -100..+100 Hz (default 0)
 // Speaks via the Edge "read aloud" WebSocket service (speech.platform.bing.com).
 // No API key needed. Returns { ok: true, audioBase64 (MP3), sampleRate } —
 // the same shape as tts-gemini.
@@ -229,7 +230,18 @@ function dateToString(d = new Date()) {
   );
 }
 
-function synthesize(text, voiceName) {
+// Convert UI values to SSML prosody attributes (exported for local tests).
+export function prosodyAttrs(rate, pitch) {
+  const r = Math.min(2, Math.max(0.5, typeof rate === "number" && isFinite(rate) ? rate : 1));
+  const p = Math.min(100, Math.max(-100, Math.round(typeof pitch === "number" && isFinite(pitch) ? pitch : 0)));
+  const ratePct = Math.round((r - 1) * 100);
+  return {
+    rate: (ratePct >= 0 ? "+" : "") + ratePct + "%",
+    pitch: (p >= 0 ? "+" : "") + p + "Hz",
+  };
+}
+
+function synthesize(text, voiceName, prosody) {
   return new Promise((resolve, reject) => {
     const connectId = randomUUID().replace(/-/g, "");
     const url =
@@ -277,7 +289,7 @@ function synthesize(text, voiceName) {
       const requestId = randomUUID().replace(/-/g, "");
       const ssml =
         `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>` +
-        `<voice name='${voiceName}'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>${xmlEscape(text)}</prosody></voice></speak>`;
+        `<voice name='${voiceName}'><prosody pitch='${prosody.pitch}' rate='${prosody.rate}' volume='+0%'>${xmlEscape(text)}</prosody></voice></speak>`;
       // The trailing "Z" on X-Timestamp mirrors the official client (an upstream quirk).
       const ssmlMsg =
         `X-RequestId:${requestId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}Z\r\nPath:ssml\r\n\r\n` +
@@ -342,11 +354,17 @@ export default async function handler(req, res) {
     return res.status(400).json({ ok: false, code: "TOO_LONG", message: "စာသား ရှည်လွန်းပါသည်" });
   }
 
+  const prosody = prosodyAttrs(
+    typeof input.rate === "number" ? input.rate : Number(input.rate),
+    typeof input.pitch === "number" ? input.pitch : Number(input.pitch)
+  );
+
   try {
-    const mp3 = await synthesize(text, voiceName);
+    const mp3 = await synthesize(text, voiceName, prosody);
     return res.status(200).json({
       ok: true,
       voice: voiceName,
+      prosody,
       audioBase64: mp3.toString("base64"),
       sampleRate: 24000,
     });

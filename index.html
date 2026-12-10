@@ -87,6 +87,9 @@
   .check { color: #22d3ee; font-weight: 900; }
   .check-nara { color: #f59e0b; font-weight: 900; }
   .check-edge { color: #34d399; font-weight: 900; }
+  .range-row { display: flex; align-items: center; gap: 12px; }
+  .range-row input[type=range] { flex: 1; min-width: 0; accent-color: #10b981; height: 28px; cursor: pointer; }
+  .range-val { font-family: monospace; font-size: 12px; color: #a7f3d0; min-width: 58px; text-align: right; }
   .chip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chip {
     padding: 9px 6px; border-radius: 12px; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -283,6 +286,20 @@
             <div>
               <label class="lbl">🎤 အသံသရုပ်ဆောင် (Edge)</label>
               <div class="voice-list" id="edgeVoiceList"></div>
+            </div>
+            <div>
+              <label class="lbl">⏩ အမြန်နှုန်း (Speed)</label>
+              <div class="range-row">
+                <input type="range" id="edgeSpeed" min="0.5" max="2" step="0.05" value="1" />
+                <span class="range-val" id="edgeSpeedVal">1.00x</span>
+              </div>
+            </div>
+            <div>
+              <label class="lbl">🎚️ အသံ အနိမ့်အမြင့် (Pitch)</label>
+              <div class="range-row">
+                <input type="range" id="edgePitch" min="-50" max="50" step="1" value="0" />
+                <span class="range-val" id="edgePitchVal">+0 Hz</span>
+              </div>
             </div>
             <div class="toggle-row">
               <div>
@@ -483,6 +500,8 @@ let engine = 'nara'; // 'nara' | 'gemini' | 'edge'
 let naraVoice = 'shoon';
 let geminiVoice = 'Charon';
 let edgeVoice = 'thiha';
+let edgeRate = 1;
+let edgePitch = 0;
 let selEmotion = 'Neutral';
 let selSpeed = 'normal';
 let audioCtx = null;
@@ -537,6 +556,14 @@ function renderNaraVoices() { renderVoiceList('naraVoiceList', NARA_VOICES, nara
 function renderGeminiVoices() { renderVoiceList('geminiVoiceList', GEMINI_VOICES, geminiVoice, 'sel', (id) => { geminiVoice = id; renderGeminiVoices(); }); }
 function renderEdgeVoices() { renderVoiceList('edgeVoiceList', EDGE_VOICES, edgeVoice, 'sel-edge', (id) => { edgeVoice = id; renderEdgeVoices(); }); }
 renderNaraVoices(); renderGeminiVoices(); renderEdgeVoices();
+$('edgeSpeed').addEventListener('input', (e) => {
+  edgeRate = parseFloat(e.target.value);
+  $('edgeSpeedVal').textContent = edgeRate.toFixed(2) + 'x';
+});
+$('edgePitch').addEventListener('input', (e) => {
+  edgePitch = parseInt(e.target.value, 10);
+  $('edgePitchVal').textContent = (edgePitch > 0 ? '+' : '') + edgePitch + ' Hz';
+});
 
 const styleSel = $('styleSelect');
 STYLES.forEach(s => {
@@ -609,7 +636,7 @@ async function fetchEdgeChunk(chunk) {
   const res = await fetch('/api/tts-edge', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: chunk, voice: edgeVoice })
+    body: JSON.stringify({ text: chunk, voice: edgeVoice, rate: edgeRate, pitch: edgePitch })
   });
   const data = await res.json().catch(() => null);
   if (!data || !data.ok) {
@@ -692,6 +719,10 @@ async function generateAudio() {
       if (engine === 'gemini') {
         const st = STYLES.find(s => s.id === styleSel.value);
         if (st && st.id !== 'normal') metaParts.push(st.label);
+      }
+      if (engine === 'edge') {
+        if (edgeRate !== 1) metaParts.push(edgeRate.toFixed(2) + 'x');
+        if (edgePitch !== 0) metaParts.push((edgePitch > 0 ? '+' : '') + edgePitch + 'Hz');
       }
       const d = new Date();
       metaParts.push(d.toLocaleDateString('en-GB') + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
