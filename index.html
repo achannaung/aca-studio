@@ -111,6 +111,8 @@
   .file-info { font-size: 13px; color: #94a3b8; line-height: 1.7; word-break: break-word; }
   .file-info b { color: #e2e8f0; }
   .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .prog-wrap { height: 8px; background: #1e293b; border-radius: 99px; margin-top: 8px; overflow: hidden; }
+  .prog-bar { height: 100%; background: linear-gradient(90deg, #06b6d4, #3b82f6); border-radius: 99px; transition: width .4s ease; }
   .chip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chip {
     padding: 9px 6px; border-radius: 12px; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -784,7 +786,6 @@ async function generateAudio() {
   btn.disabled = true;
   btn.innerHTML = '<span class="spin">⏳</span> ဖန်တီးနေပါသည်...';
   $('playerCard').classList.remove('show');
-  const progress = $('audioProgress');
 
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -793,11 +794,16 @@ async function generateAudio() {
     const chunks = splitChunks(text);
     const buffers = [];
     for (let i = 0; i < chunks.length; i++) {
-      progress.textContent = 'အပိုင်း ' + (i + 1) + '/' + chunks.length + ' ထုတ်နေသည်…' +
-        (engine === 'nara' ? ' (အခမဲ့ server မို့ ခဏကြာနိုင်ပါတယ်)' : '');
+      const pct = setProgress('audioProgress', (i / chunks.length) * 100,
+        'အပိုင်း ' + (i + 1) + '/' + chunks.length + ' ထုတ်နေသည်…' +
+        (engine === 'nara' ? ' (အခမဲ့ server မို့ ခဏကြာနိုင်ပါတယ်)' : ''));
+      btn.innerHTML = '<span class="spin">⏳</span> ဖန်တီးနေပါသည်... ' + pct + '%';
       const wavBuf = engine === 'nara' ? await fetchNaraChunk(chunks[i]) : engine === 'edge' ? await fetchEdgeChunk(chunks[i]) : await fetchGeminiChunk(chunks[i]);
       const decoded = await audioCtx.decodeAudioData(wavBuf);
       buffers.push(decoded);
+      const pct2 = setProgress('audioProgress', ((i + 1) / chunks.length) * 100,
+        'အပိုင်း ' + (i + 1) + '/' + chunks.length + ' ပြီးပြီ');
+      btn.innerHTML = '<span class="spin">⏳</span> ဖန်တီးနေပါသည်... ' + pct2 + '%';
     }
 
     // Concatenate all chunk buffers into one.
@@ -830,11 +836,11 @@ async function generateAudio() {
       await histAdd({ ts: Date.now(), text: text.slice(0, 300), meta: metaParts.filter(Boolean).join(' \u2022 '), blob: wavBlob });
       renderHistory();
     } catch (e) { console.warn('history save failed', e); }
-    progress.textContent = '';
+    clearProgress('audioProgress');
     showToast('အသံဖန်တီးမှု အောင်မြင်ပါသည်', 'success');
   } catch (err) {
     console.error(err);
-    progress.textContent = '';
+    clearProgress('audioProgress');
     showError('audioError', 'အသံဖန်တီးရာတွင် အမှားအယွင်းရှိပါသည်။ ' + (err && err.message ? '(' + err.message + ')' : ''), generateAudio);
   } finally {
     btn.disabled = !$('audioText').value.trim();
@@ -971,6 +977,25 @@ $('installBtn').addEventListener('click', async () => {
 });
 window.addEventListener('appinstalled', () => { $('installBtn').style.display = 'none'; });
 
+/* ================= PROGRESS % ================= */
+function setProgress(id, pct, text) {
+  const el = $(id);
+  pct = Math.max(0, Math.min(100, Math.round(pct)));
+  el.innerHTML = '';
+  const label = document.createElement('div');
+  label.textContent = text + ' — ' + pct + '%';
+  const wrap = document.createElement('div');
+  wrap.className = 'prog-wrap';
+  const bar = document.createElement('div');
+  bar.className = 'prog-bar';
+  bar.style.width = pct + '%';
+  wrap.appendChild(bar);
+  el.appendChild(label);
+  el.appendChild(wrap);
+  return pct;
+}
+function clearProgress(id) { $(id).innerHTML = ''; }
+
 /* ================= TABS ================= */
 function setTab(name) {
   $('tabBtnAudio').className = 'tab-btn' + (name === 'audio' ? ' sel' : '');
@@ -1078,8 +1103,17 @@ async function generateKit() {
   hideError('kitError');
   const btn = $('genKitBtn');
   btn.disabled = true;
-  btn.innerHTML = '<span class="spin">⏳</span> ထုတ်နေပါသည်...';
-  $('kitProgress').textContent = 'Gemini ဖြင့် Publish Kit ထုတ်နေသည်…';
+  // Single API call — show an estimated % that eases toward 90% and
+  // completes at 100% when the response lands.
+  let kitPct = 0;
+  const kitTick = () => {
+    kitPct += (90 - kitPct) * 0.05 + 0.4;
+    if (kitPct > 90) kitPct = 90;
+    const p = setProgress('kitProgress', kitPct, 'Gemini ဖြင့် Publish Kit ထုတ်နေသည်…');
+    btn.innerHTML = '<span class="spin">⏳</span> ထုတ်နေပါသည်... ' + p + '%';
+  };
+  kitTick();
+  const kitTimer = setInterval(kitTick, 300);
   try {
     const res = await fetch('/api/publish-kit', {
       method: 'POST',
@@ -1090,12 +1124,15 @@ async function generateKit() {
     if (!data || !data.ok) {
       throw new Error((data && data.message) ? data.message : ('Server အမှား (HTTP ' + res.status + ')'));
     }
+    clearInterval(kitTimer);
+    setProgress('kitProgress', 100, 'ပြီးပါပြီ');
     renderKit(data.kit);
-    $('kitProgress').textContent = '';
+    setTimeout(() => clearProgress('kitProgress'), 800);
     showToast('Publish Kit ထုတ်ပြီးပါပြီ', 'success');
   } catch (err) {
+    clearInterval(kitTimer);
     console.error(err);
-    $('kitProgress').textContent = '';
+    clearProgress('kitProgress');
     showError('kitError', 'Publish Kit ထုတ်ရာတွင် အမှားရှိပါသည်။ ' + (err && err.message ? '(' + err.message + ')' : ''), generateKit);
   } finally {
     btn.innerHTML = '📦 Publish Kit ထုတ်မည်';
@@ -1477,7 +1514,7 @@ async function trRun() {
   btn.disabled = true;
   btn.innerHTML = '<span class="spin">⏳</span> Transcribe လုပ်နေပါသည်...';
   try {
-    $('trProgress').textContent = '🔊 Audio ကို decode လုပ်နေသည်…';
+    setProgress('trProgress', 0, '🔊 Audio ကို decode လုပ်နေသည်…');
     const mono = await trDecodeToMono16k(trFile);
     const totalSec = mono.length / 16000;
     if (totalSec > TR_MAX_DUR) {
@@ -1493,7 +1530,10 @@ async function trRun() {
       trChunkTexts = new Array(n).fill(null);
     }
     let done = trChunkTexts.filter(Boolean).length;
-    const showProg = () => { $('trProgress').textContent = '🧠 Transcribing… ' + done + '/' + n + ' chunks ပြီးပြီ' + (useMp3 ? ' (MP3 mode)' : ' (WAV mode)'); };
+    const showProg = () => {
+      const p = setProgress('trProgress', (done / n) * 100, '🧠 Transcribing… ' + done + '/' + n + ' chunks ပြီးပြီ' + (useMp3 ? ' (MP3 mode)' : ' (WAV mode)'));
+      btn.innerHTML = '<span class="spin">⏳</span> Transcribe လုပ်နေပါသည်... ' + p + '%';
+    };
     showProg();
     const queue = [];
     for (let i = 0; i < n; i++) if (!trChunkTexts[i]) queue.push(i);
@@ -1544,12 +1584,12 @@ async function trRun() {
     $('trText').value = trSegments.map(s => '[' + s.start + '] ' + s.text).join('\n');
     $('trSegCount').textContent = '— ' + trSegments.length + ' segments';
     $('trOutput').classList.remove('hidden');
-    $('trProgress').textContent = '✅ Transcribe ပြီးပါပြီ — ' + trSegments.length + ' segments' +
-      (scaled ? ' (⚠️ timestamp များ အချိုးကျ ပြင်ဆင်ထားသည်)' : '');
+    setProgress('trProgress', 100, '✅ Transcribe ပြီးပါပြီ — ' + trSegments.length + ' segments' +
+      (scaled ? ' (⚠️ timestamp များ အချိုးကျ ပြင်ဆင်ထားသည်)' : ''));
     showToast('Transcribe ပြီးပါပြီ', 'success');
   } catch (err) {
     console.error(err);
-    $('trProgress').textContent = '';
+    clearProgress('trProgress');
     showError('trError', 'Transcribe လုပ်ရာတွင် အမှားရှိပါသည်။ ' + (err && err.message ? '(' + err.message + ')' : '') +
       ' ပြီးထားတဲ့ chunk တွေကို မှတ်ထားပေးလို့ ထပ်နှိပ်ရင် ကျန်တာပဲ ဆက်လုပ်မယ်။', trRun);
   } finally {

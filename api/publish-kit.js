@@ -5,7 +5,9 @@
 //   { hooks[3], titlesMy[3], titlesEn[3], description, tags[], hashtags[], thumbnailPrompt }
 // The Gemini API key is read ONLY from the server-side env var GEMINI_API_KEY.
 
-const MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash"];
+// NOTE: gemini-2.5-flash was removed 2026-12-17 — Google returns 404
+// "no longer available to new users" for it on this key.
+const MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
 
 export const config = { maxDuration: 60 };
 
@@ -113,58 +115,87 @@ export default async function handler(req, res) {
   };
 
   let lastError = null;
+  // Stay inside the 60s function budget (same pattern as transcribe-chunk):
+  // per-attempt timeout, 503 same-model retry after 6s.
+  const deadline = Date.now() + 52000;
+  const remaining = () => deadline - Date.now();
 
   for (const model of MODELS) {
-    let response;
-    try {
-      response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
-          },
-          body: JSON.stringify(payload),
-        }
+    let retried503 = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (remaining() < 7000) break;
+      let response;
+      const ctrl = new AbortController();
+      const timer = setTimeout(
+        () => ctrl.abort(),
+        Math.max(6000, Math.min(22000, remaining() - 1500))
       );
-    } catch (e) {
-      lastError = { status: 502, message: "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e) };
-      continue;
-    }
-
-    if (response.ok) {
-      const data = await response.json().catch(() => null);
-      const parts =
-        data && data.candidates && data.candidates[0] && data.candidates[0].content
-          ? data.candidates[0].content.parts || []
-          : [];
-      const textPart = parts.map((p) => p.text || "").join("");
-      const kit = parseKit(textPart);
-      if (kit) {
-        return res.status(200).json({ ok: true, model, kit });
+      try {
+        response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            signal: ctrl.signal,
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
+            body: JSON.stringify(payload),
+          }
+        );
+      } catch (e) {
+        const timedOut = e && e.name === "AbortError";
+        lastError = {
+          status: timedOut ? 504 : 502,
+          message: timedOut
+            ? `Model ${model} အချိန်ကြာလွန်းပါသည် (timeout)`
+            : "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e),
+        };
+        break; // try next model
+      } finally {
+        clearTimeout(timer);
       }
-      lastError = { status: 502, message: `Model ${model} မှ JSON အဖြေ မမှန်ပါ` };
-      continue; // try the next model
-    }
 
-    let detail = "";
-    try {
-      const ej = await response.json();
-      detail = ej && ej.error && ej.error.message ? ej.error.message : "";
-    } catch (e) {
-      try { detail = await response.text(); } catch (e2) {}
-    }
-    lastError = {
-      status: response.status,
-      message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})`,
-    };
+      if (response.ok) {
+        const data = await response.json().catch(() => null);
+        const parts =
+          data && data.candidates && data.candidates[0] && data.candidates[0].content
+            ? data.candidates[0].content.parts || []
+            : [];
+        const textPart = parts.map((p) => p.text || "").join("");
+        const kit = parseKit(textPart);
+        if (kit) {
+          return res.status(200).json({ ok: true, model, kit });
+        }
+        lastError = { status: 502, message: `Model ${model} မှ JSON အဖြေ မမှန်ပါ` };
+        break; // try the next model
+      }
 
-    const s = response.status;
-    if (s === 404 || s === 429 || s >= 500) {
-      continue; // try the next model
+      let detail = "";
+      try {
+        const ej = await response.json();
+        detail = ej && ej.error && ej.error.message ? ej.error.message : "";
+      } catch (e) {
+        try { detail = await response.text(); } catch (e2) {}
+      }
+      lastError = {
+        status: response.status,
+        message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})`,
+      };
+
+      // 503 = high-demand spike: wait 6s, retry the same model once.
+      if (response.status === 503 && !retried503 && remaining() > 16000) {
+        retried503 = true;
+        await new Promise((r) => setTimeout(r, 6000));
+        continue;
+      }
+
+      const s = response.status;
+      if (s === 404 || s === 429 || s >= 500) {
+        break; // try the next model
+      }
+      return res.status(s).json({ ok: false, code: "GOOGLE_ERROR", status: s, message: lastError.message });
     }
-    return res.status(s).json({ ok: false, code: "GOOGLE_ERROR", status: s, message: lastError.message });
   }
 
   return res.status(lastError && lastError.status ? lastError.status : 502).json({
