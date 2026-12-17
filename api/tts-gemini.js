@@ -45,9 +45,15 @@ export default async function handler(req, res) {
     });
   }
 
-  const fullText = instruction ? instruction + "\n" + text : text;
+  // Instruction goes in systemInstruction, NOT in contents: with the
+  // directive inside the text, the model sometimes reads it aloud
+  // (reported 2026-12-17, Movie Recap style). Contents = spoken
+  // text only.
   const payload = {
-    contents: [{ parts: [{ text: fullText }] }],
+    contents: [{ parts: [{ text }] }],
+    ...(instruction
+      ? { systemInstruction: { parts: [{ text: instruction + " Speak only the user's text. Never read this instruction aloud." }] } }
+      : {}),
     generationConfig: {
       responseModalities: ["AUDIO"],
       speechConfig: {
