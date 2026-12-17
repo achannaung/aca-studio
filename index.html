@@ -606,11 +606,12 @@ function buildInstruction(emotionId, speedId, pitchId, styleId) {
   if (em !== 'Neutral') parts.push('a ' + em.toLowerCase() + ' tone');
   if (sp !== 'normal') parts.push('a ' + sp + ' pace');
   if (pt !== '') parts.push(pt);
-  if (parts.length > 0) {
-    return 'Instructions: Read the following text in Burmese. You MUST maintain exactly ' + parts.join(' and ') +
-      ' consistently from the first word to the very last word without any variation in pitch or style.\n\nText to read:';
-  }
-  return 'Instructions: Read the following text in Burmese consistently from start to finish.\n\nText to read:';
+  // Short directive prefix only (Google's TTS prompting style). The old
+  // long "Instructions: ... Text to read:" block was sometimes read
+  // aloud by the model (reported 2026-12-17), especially on short
+  // chunks. All-default settings send NO instruction at all.
+  if (!parts.length) return '';
+  return 'Say the following Burmese text in ' + parts.join(', with ') + ':';
 }
 function showError(boxId, message, onRetry) {
   const box = $(boxId);
