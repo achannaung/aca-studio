@@ -113,6 +113,10 @@
   .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
   .prog-wrap { height: 8px; background: #1e293b; border-radius: 99px; margin-top: 8px; overflow: hidden; }
   .prog-bar { height: 100%; background: linear-gradient(90deg, #06b6d4, #3b82f6); border-radius: 99px; transition: width .4s ease; }
+  input[type="password"] { width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #1e293b; background: #0f172a; color: #e2e8f0; font-size: 14px; box-sizing: border-box; }
+  input[type="password"]:focus { outline: none; border-color: rgba(6,182,212,.55); }
+  .key-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; background: none; border: none; color: #e2e8f0; font-size: 14px; font-weight: 700; cursor: pointer; padding: 2px 0; text-align: left; }
+  .key-toggle .key-status { color: #94a3b8; font-weight: 400; font-size: 13px; }
   .chip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chip {
     padding: 9px 6px; border-radius: 12px; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -233,6 +237,33 @@
     <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS</p>
     <button id="installBtn" type="button">📲 App အဖြစ် သွင်းမည် (Install)</button>
   </header>
+
+  <div class="card" style="margin-bottom:16px; padding:14px 16px;">
+    <button class="key-toggle" id="keyToggle" type="button">
+      <span>🔑 Gemini Key <span class="key-status" id="keyStatus">— Server Key သုံးနေသည်</span></span>
+      <span id="keyChevron">▾</span>
+    </button>
+    <div id="keyBody" class="hidden" style="margin-top:14px;">
+      <div class="stack-sm">
+        <div>
+          <label class="lbl">ကိုယ့် Gemini API Key (Server Quota ပြည့်ရင် ပြောင်းသုံးရန်)</label>
+          <input type="password" id="geminiKeyInput" placeholder="AIza... သို့မဟုတ် AQ...." autocomplete="off" />
+        </div>
+        <div class="btn-row">
+          <button class="copy-btn" id="keyCheckBtn" type="button">🔍 Key စစ်မည်</button>
+          <button class="copy-btn" id="keyClearBtn" type="button">🗑️ Key ဖျက်မည်</button>
+        </div>
+        <div>
+          <label class="lbl">ဦးစားပေး</label>
+          <select id="keyPriority">
+            <option value="server-first">Server Key အရင် — Quota ပြည့်မှ ကိုယ့် Key</option>
+            <option value="user-first">ကိုယ့် Key အရင် — Quota ပြည့်မှ Server Key</option>
+          </select>
+        </div>
+        <div class="file-info" id="keyInfo">Key ကို ဒီ device ထဲမှာပဲ သိမ်းထားပြီး server မှာ မသိမ်းပါ။</div>
+      </div>
+    </div>
+  </div>
 
   <div class="tab-row">
     <button class="tab-btn sel" id="tabBtnAudio" type="button">🎙️ TTS</button>
@@ -725,13 +756,15 @@ async function fetchGeminiChunk(chunk) {
     body: JSON.stringify({
       text: chunk,
       voice: geminiVoice,
-      instruction: buildInstruction(selEmotion, selSpeed, pitchSel.value, styleSel.value)
+      instruction: buildInstruction(selEmotion, selSpeed, pitchSel.value, styleSel.value),
+      ...geminiKeyPayload()
     })
   });
   const data = await res.json().catch(() => null);
   if (!data || !data.ok) {
     throw new Error((data && data.message) ? data.message : ('Gemini server အမှား (HTTP ' + res.status + ')'));
   }
+  noteKeyUsed(data);
   const pcmBytes = base64ToBytes(data.audioBase64);
   return pcmToWavArrayBuffer(pcmBytes, data.sampleRate || 24000);
 }
@@ -977,6 +1010,111 @@ $('installBtn').addEventListener('click', async () => {
 });
 window.addEventListener('appinstalled', () => { $('installBtn').style.display = 'none'; });
 
+/* ================= GEMINI KEY =================
+   Optional user key: stored only in this device's localStorage, sent
+   per-request to our server functions, never stored server-side.
+   After a successful check we keep the discovered model list so
+   generation uses models that actually work with this key. */
+const KEY_LS = { key: 'aca_gemini_key', models: 'aca_gemini_models', ttsModels: 'aca_gemini_tts_models', priority: 'aca_key_priority' };
+let geminiKeyState = { key: '', models: [], ttsModels: [], priority: 'server-first' };
+try {
+  geminiKeyState.key = localStorage.getItem(KEY_LS.key) || '';
+  geminiKeyState.models = JSON.parse(localStorage.getItem(KEY_LS.models) || '[]');
+  geminiKeyState.ttsModels = JSON.parse(localStorage.getItem(KEY_LS.ttsModels) || '[]');
+  geminiKeyState.priority = localStorage.getItem(KEY_LS.priority) === 'user-first' ? 'user-first' : 'server-first';
+} catch (e) {}
+function updateKeyStatus() {
+  const has = !!geminiKeyState.key;
+  $('keyStatus').textContent = has
+    ? '— ကိုယ့် Key ရှိသည် (' + (geminiKeyState.priority === 'user-first' ? 'ကိုယ့် Key အရင်' : 'Server အရင်') + ')'
+    : '— Server Key သုံးနေသည်';
+  if (has && !$('geminiKeyInput').value) $('geminiKeyInput').value = geminiKeyState.key;
+  $('keyPriority').value = geminiKeyState.priority;
+}
+$('keyToggle').addEventListener('click', () => {
+  const body = $('keyBody');
+  const open = body.classList.toggle('hidden') === false;
+  $('keyChevron').textContent = open ? '▴' : '▾';
+});
+$('keyPriority').addEventListener('change', (e) => {
+  geminiKeyState.priority = e.target.value === 'user-first' ? 'user-first' : 'server-first';
+  try { localStorage.setItem(KEY_LS.priority, geminiKeyState.priority); } catch (err) {}
+  updateKeyStatus();
+});
+$('keyClearBtn').addEventListener('click', () => {
+  geminiKeyState = { key: '', models: [], ttsModels: [], priority: geminiKeyState.priority };
+  try {
+    localStorage.removeItem(KEY_LS.key);
+    localStorage.removeItem(KEY_LS.models);
+    localStorage.removeItem(KEY_LS.ttsModels);
+  } catch (e) {}
+  $('geminiKeyInput').value = '';
+  $('keyInfo').textContent = 'Key ဖျက်ပြီးပါပြီ — Server Key ပဲ သုံးပါမယ်။';
+  updateKeyStatus();
+  showToast('Key ဖျက်ပြီးပါပြီ', 'success');
+});
+$('keyCheckBtn').addEventListener('click', async () => {
+  const key = $('geminiKeyInput').value.trim();
+  if (!key) { showToast('Key အရင် ထည့်ပါ', 'error'); return; }
+  const btn = $('keyCheckBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin">⏳</span> စစ်နေသည်...';
+  $('keyInfo').textContent = 'Key နဲ့ model တွေ စစ်နေသည်…';
+  try {
+    const res = await fetch('/api/gemini-key-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: key })
+    });
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok) {
+      throw new Error((data && data.message) ? data.message : ('Server အမှား (HTTP ' + res.status + ')'));
+    }
+    geminiKeyState.key = key;
+    geminiKeyState.models = data.models || [];
+    geminiKeyState.ttsModels = data.ttsModels || [];
+    try {
+      localStorage.setItem(KEY_LS.key, key);
+      localStorage.setItem(KEY_LS.models, JSON.stringify(geminiKeyState.models));
+      localStorage.setItem(KEY_LS.ttsModels, JSON.stringify(geminiKeyState.ttsModels));
+    } catch (e) {}
+    $('keyInfo').textContent =
+      '✅ Key အလုပ်လုပ်ပါတယ်။ Model ' + geminiKeyState.models.length + ' ခု တွေ့တယ်: ' +
+      geminiKeyState.models.join(', ') +
+      (data.testedModel ? ' | စမ်းပြီး အလုပ်လုပ်တဲ့ model: ' + data.testedModel : '') +
+      (data.quotaFull ? ' | ⚠️ ဒီ Key ရဲ့ Quota အခု ပြည့်နေပါတယ်' : '') +
+      (geminiKeyState.ttsModels.length ? ' | TTS model: ' + geminiKeyState.ttsModels.join(', ') : '');
+    updateKeyStatus();
+    showToast('Key စစ်ပြီး သိမ်းထားပါပြီ', 'success');
+  } catch (err) {
+    console.error(err);
+    $('keyInfo').textContent = '❌ ' + (err && err.message ? err.message : 'Key စစ်လို့ မရပါ');
+    showToast('Key အလုပ်မလုပ်ပါ', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '🔍 Key စစ်မည်';
+  }
+});
+function geminiKeyPayload() {
+  if (!geminiKeyState.key) return {};
+  return {
+    apiKey: geminiKeyState.key,
+    models: geminiKeyState.models,
+    ttsModels: geminiKeyState.ttsModels,
+    keyPriority: geminiKeyState.priority
+  };
+}
+let keyFallbackToastAt = 0;
+function noteKeyUsed(data) {
+  if (!data || data.keyUsed !== 'user' || !geminiKeyState.key) return;
+  if (geminiKeyState.priority !== 'server-first') return;
+  const now = Date.now();
+  if (now - keyFallbackToastAt < 60000) return;
+  keyFallbackToastAt = now;
+  showToast('Server Key Quota ပြည့်လို့ ကိုယ့် Key နဲ့ ထုတ်ထားသည်', 'success');
+}
+updateKeyStatus();
+
 /* ================= PROGRESS % ================= */
 function setProgress(id, pct, text) {
   const el = $(id);
@@ -1118,13 +1256,14 @@ async function generateKit() {
     const res = await fetch('/api/publish-kit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, aspect: $('kitAspect').value })
+      body: JSON.stringify({ text, aspect: $('kitAspect').value, ...geminiKeyPayload() })
     });
     const data = await res.json().catch(() => null);
     if (!data || !data.ok) {
       throw new Error((data && data.message) ? data.message : ('Server အမှား (HTTP ' + res.status + ')'));
     }
     clearInterval(kitTimer);
+    noteKeyUsed(data);
     setProgress('kitProgress', 100, 'ပြီးပါပြီ');
     renderKit(data.kit);
     setTimeout(() => clearProgress('kitProgress'), 800);
@@ -1492,10 +1631,10 @@ async function trUploadChunk(audioBase64, mimeType, durationSec) {
       const res = await fetch('/api/transcribe-chunk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ audioBase64, mimeType, durationSec })
+        body: JSON.stringify({ audioBase64, mimeType, durationSec, ...geminiKeyPayload() })
       });
       const data = await res.json().catch(() => null);
-      if (data && data.ok) return data.text;
+      if (data && data.ok) { noteKeyUsed(data); return data.text; }
       lastErr = new Error((data && data.message) ? data.message : ('Server အမှား (HTTP ' + res.status + ')'));
       lastErr.status = res.status;
       if (res.status !== 429 && res.status < 500) throw lastErr;

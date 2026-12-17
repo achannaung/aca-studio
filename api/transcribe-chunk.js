@@ -3,8 +3,10 @@
 // Transcribes ONE audio chunk (client sends 5-minute MP3 chunks, or
 // 1-minute WAV chunks when MP3 encoding is unavailable) with Gemini and
 // returns the raw [HH:MM:SS] timestamped Burmese transcript text.
-// Ported from AChan's Burmese Audio Transcriber (achannaung/transcribe),
-// but the Gemini key stays server-side — no key entry for the user.
+// Ported from AChan's Burmese Audio Transcriber (achannaung/transcribe).
+// Keys: server env and/or the user's own key from the request
+// (per-request only, never stored/logged); 429 switches key at once.
+import { buildKeyPlan, callGemini, googleErrorDetail, makeDeadline, keyLabel } from "./_gemini.js";
 
 const MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"];
 
@@ -31,41 +33,24 @@ export function buildPrompt(durationSec) {
   return p;
 }
 
-async function callModel(model, parts, apiKey, thinkingOff, timeoutMs) {
+function buildPayload(parts, thinkingOff) {
   const generationConfig = { temperature: 0, maxOutputTokens: 65535 };
   // Transcription needs no reasoning — thinking off is noticeably faster.
   // (Newer Flash models reject thinkingBudget:0 with HTTP 400; the caller
   // retries the same model without it, mirroring the original app.)
   if (thinkingOff) generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: "POST",
-      signal: ctrl.signal,
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig,
-        // Transcription of the user's own audio: don't let safety filters
-        // false-block religious speech (Dhamma talks).
-        safetySettings: [
-          { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-        ],
-      }),
-    }
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+  return {
+    contents: [{ role: "user", parts }],
+    generationConfig,
+    // Transcription of the user's own audio: don't let safety filters
+    // false-block religious speech (Dhamma talks).
+    safetySettings: [
+      { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+      { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+      { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+      { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
+    ],
+  };
 }
 
 export default async function handler(req, res) {
@@ -94,8 +79,8 @@ export default async function handler(req, res) {
     return res.status(413).json({ ok: false, code: "TOO_BIG", message: "Audio chunk ကြီးလွန်းပါသည်" });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  const plan = buildKeyPlan(input, MODELS, "text");
+  if (!plan.length) {
     return res.status(500).json({
       ok: false,
       code: "NO_KEY",
@@ -113,80 +98,82 @@ export default async function handler(req, res) {
   // whole window (that produced gateway 504s). Each attempt gets a
   // bounded timeout; when time runs low we return the last error and
   // the client retries the chunk.
-  const deadline = Date.now() + 52000;
-  const remaining = () => deadline - Date.now();
+  const dl = makeDeadline();
 
-  for (const model of MODELS) {
-    let thinkingOff = true;
-    let retried503 = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (remaining() < 7000) break;
-      let response;
-      try {
-        const timeoutMs = Math.max(6000, Math.min(22000, remaining() - 1500));
-        response = await callModel(model, parts, apiKey, thinkingOff, timeoutMs);
-      } catch (e) {
-        const timedOut = e && e.name === "AbortError";
-        lastError = {
-          status: timedOut ? 504 : 502,
-          message: timedOut
-            ? `Model ${model} အချိန်ကြာလွန်းပါသည် (timeout)`
-            : "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e),
-        };
-        break; // network error / timeout — try next model
-      }
-
-      if (response.ok) {
-        const data = await response.json().catch(() => null);
-        const cand = data && data.candidates && data.candidates[0];
-        const text =
-          cand && cand.content && Array.isArray(cand.content.parts)
-            ? cand.content.parts.map((p) => p.text || "").join("")
-            : "";
-        if (text.trim()) {
-          return res.status(200).json({ ok: true, model, text });
+  for (const entry of plan) {
+    let quotaHit = false;
+    for (const model of entry.models) {
+      let thinkingOff = true;
+      let retried503 = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (dl.remaining() < 7000) break;
+        let response;
+        try {
+          response = await callGemini(model, buildPayload(parts, thinkingOff), entry.apiKey, dl.attemptTimeout());
+        } catch (e) {
+          const timedOut = e && e.name === "AbortError";
+          lastError = {
+            status: timedOut ? 504 : 502,
+            message: (timedOut
+              ? `Model ${model} အချိန်ကြာလွန်းပါသည် (timeout)`
+              : "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e)) + keyLabel(entry.source, plan.length),
+          };
+          break; // network error / timeout — try next model
         }
-        const reason =
-          (data && data.promptFeedback && data.promptFeedback.blockReason) ||
-          (cand && cand.finishReason) ||
-          "unknown";
-        lastError = { status: 502, message: `Model ${model} မှ စာသား မရပါ (reason: ${reason})` };
-        break; // try next model
-      }
 
-      let detail = "";
-      try {
-        const ej = await response.json();
-        detail = ej && ej.error && ej.error.message ? ej.error.message : "";
-      } catch (e) {
-        try { detail = await response.text(); } catch (e2) {}
-      }
-      lastError = {
-        status: response.status,
-        message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})`,
-      };
+        if (response.ok) {
+          const data = await response.json().catch(() => null);
+          const cand = data && data.candidates && data.candidates[0];
+          const text =
+            cand && cand.content && Array.isArray(cand.content.parts)
+              ? cand.content.parts.map((p) => p.text || "").join("")
+              : "";
+          if (text.trim()) {
+            return res.status(200).json({ ok: true, model, keyUsed: entry.source, text });
+          }
+          const reason =
+            (data && data.promptFeedback && data.promptFeedback.blockReason) ||
+            (cand && cand.finishReason) ||
+            "unknown";
+          lastError = { status: 502, message: `Model ${model} မှ စာသား မရပါ (reason: ${reason})` + keyLabel(entry.source, plan.length) };
+          break; // try next model
+        }
 
-      // A 400 with thinking off is usually the thinking setting being
-      // rejected — retry the same model once without it.
-      if (response.status === 400 && thinkingOff) {
-        thinkingOff = false;
-        continue;
-      }
-      // A 503 (Google high demand) is usually a brief spike: wait 6s and
-      // retry the SAME model once before falling through (original app's
-      // pattern), as long as the time budget allows.
-      if (response.status === 503 && !retried503 && remaining() > 16000) {
-        retried503 = true;
-        await new Promise((r) => setTimeout(r, 6000));
-        continue;
-      }
+        const detail = await googleErrorDetail(response);
+        lastError = {
+          status: response.status,
+          message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})` + keyLabel(entry.source, plan.length),
+        };
 
-      const s = response.status;
-      if (s === 400 || s === 404 || s === 429 || s >= 500) {
-        break; // model-specific or transient — try next model
+        // Quota exhausted on this key — switch to the other key at once.
+        if (response.status === 429) {
+          quotaHit = true;
+          break;
+        }
+        // A 400 with thinking off is usually the thinking setting being
+        // rejected — retry the same model once without it.
+        if (response.status === 400 && thinkingOff) {
+          thinkingOff = false;
+          continue;
+        }
+        // A 503 (Google high demand) is usually a brief spike: wait 6s and
+        // retry the SAME model once before falling through (original app's
+        // pattern), as long as the time budget allows.
+        if (response.status === 503 && !retried503 && dl.remaining() > 16000) {
+          retried503 = true;
+          await new Promise((r) => setTimeout(r, 6000));
+          continue;
+        }
+
+        const st = response.status;
+        if (st === 400 || st === 403 || st === 404 || st >= 500) {
+          break; // model-specific or transient — try next model
+        }
+        return res.status(st).json({ ok: false, code: "GOOGLE_ERROR", status: st, message: lastError.message });
       }
-      return res.status(s).json({ ok: false, code: "GOOGLE_ERROR", status: s, message: lastError.message });
+      if (quotaHit) break;
     }
+    if (dl.remaining() < 8000) break;
   }
 
   return res.status(lastError && lastError.status ? lastError.status : 502).json({

@@ -1,7 +1,9 @@
 // AChan AI Studio — Gemini TTS (Vercel Function)
 // POST /api/tts-gemini  { text, voice, instruction }
-// The Gemini API key is read ONLY from the server-side env var GEMINI_API_KEY.
-// It never appears in client code or responses.
+// Keys: server env GEMINI_API_KEY and/or the user's own key from the
+// request (per-request only, never stored/logged/echoed); a 429
+// (quota) switches to the other key immediately.
+import { buildKeyPlan, callGemini, googleErrorDetail, makeDeadline, keyLabel } from "./_gemini.js";
 
 const MODELS = [
   "gemini-3.1-flash-tts-preview",
@@ -34,8 +36,8 @@ export default async function handler(req, res) {
     return res.status(400).json({ ok: false, code: "NO_TEXT", message: "စာသား မပါပါ" });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  const plan = buildKeyPlan(input, MODELS, "tts");
+  if (!plan.length) {
     return res.status(500).json({
       ok: false,
       code: "NO_KEY",
@@ -55,70 +57,81 @@ export default async function handler(req, res) {
   };
 
   let lastError = null;
+  const dl = makeDeadline();
 
-  for (const model of MODELS) {
-    let response;
-    try {
-      response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
-          },
-          body: JSON.stringify(payload),
+  for (const entry of plan) {
+    let quotaHit = false;
+    for (const model of entry.models) {
+      let retried503 = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (dl.remaining() < 7000) break;
+        let response;
+        try {
+          response = await callGemini(model, payload, entry.apiKey, dl.attemptTimeout());
+        } catch (e) {
+          const timedOut = e && e.name === "AbortError";
+          lastError = {
+            status: timedOut ? 504 : 502,
+            message: (timedOut
+              ? `Model ${model} အချိန်ကြာလွန်းပါသည် (timeout)`
+              : "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e)) + keyLabel(entry.source, plan.length),
+          };
+          break; // try next model
         }
-      );
-    } catch (e) {
-      // Network-level failure reaching Google — treat like a 5xx and try the next model.
-      lastError = { status: 502, message: "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e) };
-      continue;
-    }
 
-    if (response.ok) {
-      const data = await response.json();
-      const parts =
-        data &&
-        data.candidates &&
-        data.candidates[0] &&
-        data.candidates[0].content &&
-        data.candidates[0].content.parts
-          ? data.candidates[0].content.parts
-          : [];
-      const audioPart = parts.find((p) => p.inlineData && p.inlineData.data);
-      if (audioPart) {
-        return res.status(200).json({
-          ok: true,
-          model,
-          audioBase64: audioPart.inlineData.data,
-          sampleRate: 24000,
-        });
+        if (response.ok) {
+          const data = await response.json().catch(() => null);
+          const parts =
+            data &&
+            data.candidates &&
+            data.candidates[0] &&
+            data.candidates[0].content &&
+            data.candidates[0].content.parts
+              ? data.candidates[0].content.parts
+              : [];
+          const audioPart = parts.find((p) => p.inlineData && p.inlineData.data);
+          if (audioPart) {
+            return res.status(200).json({
+              ok: true,
+              model,
+              keyUsed: entry.source,
+              audioBase64: audioPart.inlineData.data,
+              sampleRate: 24000,
+            });
+          }
+          lastError = {
+            status: 502,
+            message: `Model ${model} မှ အသံ ပြန်မလာပါ` + keyLabel(entry.source, plan.length),
+          };
+          break; // try next model
+        }
+
+        const detail = await googleErrorDetail(response);
+        lastError = {
+          status: response.status,
+          message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})` + keyLabel(entry.source, plan.length),
+        };
+
+        // Quota exhausted on this key — switch to the other key at once.
+        if (response.status === 429) {
+          quotaHit = true;
+          break;
+        }
+        if (response.status === 503 && !retried503 && dl.remaining() > 16000) {
+          retried503 = true;
+          await new Promise((r) => setTimeout(r, 6000));
+          continue;
+        }
+
+        const st = response.status;
+        if (st === 400 || st === 403 || st === 404 || st >= 500) {
+          break; // try the next model (400/403 may be key-specific)
+        }
+        return res.status(st).json({ ok: false, code: "GOOGLE_ERROR", status: st, message: lastError.message });
       }
-      return res.status(502).json(
-        { ok: false, code: "NO_AUDIO", status: response.status, message: `Model ${model} မှ အသံ ပြန်မလာပါ` }
-      );
+      if (quotaHit) break;
     }
-
-    // Not OK — read Google's error message.
-    let detail = "";
-    try {
-      const ej = await response.json();
-      detail = ej && ej.error && ej.error.message ? ej.error.message : "";
-    } catch (e) {
-      try { detail = await response.text(); } catch (e2) {}
-    }
-    lastError = {
-      status: response.status,
-      message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})`,
-    };
-
-    const s = response.status;
-    if (s === 404 || s === 429 || s >= 500) {
-      continue; // try the next model
-    }
-    // Key / config errors — don't waste calls on the other models.
-    return res.status(s).json({ ok: false, code: "GOOGLE_ERROR", status: s, message: lastError.message });
+    if (dl.remaining() < 8000) break;
   }
 
   return res.status(lastError && lastError.status ? lastError.status : 502).json({
