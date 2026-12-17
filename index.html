@@ -507,13 +507,13 @@ const SPEEDS = [
 ];
 const STYLES = [
   { id: 'normal', label: 'ပုံမှန် (Normal)', prompt: '', emoji: '🎙️' },
-  { id: 'news', label: 'သတင်းကြေညာ (News)', prompt: 'a professional, authoritative and clear news anchor style, formal and steady', emoji: '📰' },
-  { id: 'recap', label: 'ရုပ်ရှင် Recap (Movie Recap)', prompt: 'an engaging and dramatic movie recap narrator style, energetic like a YouTube movie recap channel voiceover', emoji: '🎬' },
-  { id: 'documentary', label: 'မှတ်တမ်း (Documentary)', prompt: 'a deep, calm and engaging documentary narrator style', emoji: '🎥' },
-  { id: 'storytelling', label: 'ပုံပြင်ပြော (Storytelling)', prompt: 'an expressive, warm and immersive storytelling style', emoji: '📖' },
-  { id: 'dhamma', label: 'တရားဟော (Dhamma Talk)', prompt: 'a calm, slow, clear and respectful Dhamma sermon style, peaceful and reverent', emoji: '🙏' },
-  { id: 'ad', label: 'ကြော်ငြာ (Advertisement)', prompt: 'an upbeat, bright and persuasive advertising style', emoji: '📣' },
-  { id: 'casual', label: 'စကားပြော (Casual Chat)', prompt: 'a natural, friendly and relaxed conversational style', emoji: '💬' }
+  { id: 'news', label: 'သတင်းကြေညာ (News)', prompt: 'a clear, authoritative news anchor voice', emoji: '📰' },
+  { id: 'recap', label: 'ရုပ်ရှင် Recap (Movie Recap)', prompt: 'an energetic, dramatic movie recap narrator voice', emoji: '🎬' },
+  { id: 'documentary', label: 'မှတ်တမ်း (Documentary)', prompt: 'a deep, calm documentary narrator voice', emoji: '🎥' },
+  { id: 'storytelling', label: 'ပုံပြင်ပြော (Storytelling)', prompt: 'a warm, expressive storytelling voice', emoji: '📖' },
+  { id: 'dhamma', label: 'တရားဟော (Dhamma Talk)', prompt: 'a calm, respectful Dhamma sermon voice', emoji: '🙏' },
+  { id: 'ad', label: 'ကြော်ငြာ (Advertisement)', prompt: 'a bright, upbeat advertising voice', emoji: '📣' },
+  { id: 'casual', label: 'စကားပြော (Casual Chat)', prompt: 'a natural, friendly conversational voice', emoji: '💬' }
 ];
 const PITCHES = [
   { id: 'normal', label: 'ပုံမှန် (Normal)', prompt: '', emoji: '🎵' },
@@ -536,6 +536,65 @@ function base64ToBytes(base64) {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+// Gemini PCM sometimes ends with a hiss/static tail (reported
+// 2026-12-17). Trim leading/trailing windows that are not speech
+// (low RMS, or hiss-like high zero-crossing rate) and add short
+// fades so chunk joins and the ending don't click.
+function cleanPcmBytes(pcmBytes, sampleRate) {
+  const n = Math.floor(pcmBytes.length / 2);
+  if (n < sampleRate * 0.2) return pcmBytes;
+  const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, n * 2);
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    const v = Math.abs(view.getInt16(i * 2, true));
+    if (v > peak) peak = v;
+  }
+  if (!peak) return pcmBytes;
+  const win = Math.max(1, Math.floor(sampleRate * 0.02)); // 20ms windows
+  const isSpeech = (start, end) => {
+    let sum = 0, count = 0, crossings = 0, prev = 0;
+    for (let i = start; i < end; i += 2) {
+      const v = view.getInt16(i * 2, true);
+      sum += v * v; count++;
+      if ((v >= 0) !== (prev >= 0)) crossings++;
+      prev = v;
+    }
+    if (!count) return false;
+    const rms = Math.sqrt(sum / count);
+    const zcr = crossings / count;
+    // Hiss/static has a very high zero-crossing rate at any level;
+    // speech (even soft endings) crosses far less. Level alone
+    // cannot separate a loud hiss tail from a quiet last syllable.
+    return rms > peak * 0.015 && zcr < 0.35;
+  };
+  let first = 0;
+  for (let start = 0; start < n; start += win) {
+    if (isSpeech(start, Math.min(n, start + win))) { first = start; break; }
+    first = start + win;
+  }
+  let last = n - 1;
+  for (let end = n; end > 0; end -= win) {
+    if (isSpeech(Math.max(0, end - win), end)) { last = end - 1; break; }
+    last = end - win - 1;
+  }
+  const from = Math.max(0, first - Math.floor(sampleRate * 0.03));
+  const to = Math.min(n, last + 1 + Math.floor(sampleRate * 0.12));
+  if (to - from < sampleRate * 0.1) return pcmBytes;
+  const out = new Uint8Array((to - from) * 2);
+  out.set(pcmBytes.subarray(from * 2, to * 2));
+  const ov = new DataView(out.buffer);
+  const total = to - from;
+  const fadeIn = Math.min(Math.floor(sampleRate * 0.008), total);
+  const fadeOut = Math.min(Math.floor(sampleRate * 0.1), total);
+  for (let i = 0; i < fadeIn; i++) {
+    ov.setInt16(i * 2, Math.round(ov.getInt16(i * 2, true) * (i / fadeIn)), true);
+  }
+  for (let i = 0; i < fadeOut; i++) {
+    const idx = total - fadeOut + i;
+    ov.setInt16(idx * 2, Math.round(ov.getInt16(idx * 2, true) * (1 - i / fadeOut)), true);
+  }
+  return out;
 }
 function pcmToWavArrayBuffer(pcmBytes, sampleRate) {
   const buf = new ArrayBuffer(44 + pcmBytes.length);
@@ -766,8 +825,9 @@ async function fetchGeminiChunk(chunk) {
     throw new Error((data && data.message) ? data.message : ('Gemini server အမှား (HTTP ' + res.status + ')'));
   }
   noteKeyUsed(data);
-  const pcmBytes = base64ToBytes(data.audioBase64);
-  return pcmToWavArrayBuffer(pcmBytes, data.sampleRate || 24000);
+  const rate = data.sampleRate || 24000;
+  const pcmBytes = cleanPcmBytes(base64ToBytes(data.audioBase64), rate);
+  return pcmToWavArrayBuffer(pcmBytes, rate);
 }
 async function fetchEdgeChunk(chunk) {
   const res = await fetch('/api/tts-edge', {
