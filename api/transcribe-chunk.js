@@ -31,16 +31,20 @@ export function buildPrompt(durationSec) {
   return p;
 }
 
-async function callModel(model, parts, apiKey, thinkingOff) {
+async function callModel(model, parts, apiKey, thinkingOff, timeoutMs) {
   const generationConfig = { temperature: 0, maxOutputTokens: 65535 };
   // Transcription needs no reasoning — thinking off is noticeably faster.
   // (Newer Flash models reject thinkingBudget:0 with HTTP 400; the caller
   // retries the same model without it, mirroring the original app.)
   if (thinkingOff) generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  const response = await fetch(
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
       method: "POST",
+      signal: ctrl.signal,
       headers: {
         "Content-Type": "application/json",
         "x-goog-api-key": apiKey,
@@ -58,8 +62,10 @@ async function callModel(model, parts, apiKey, thinkingOff) {
         ],
       }),
     }
-  );
-  return response;
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default async function handler(req, res) {
@@ -103,15 +109,31 @@ export default async function handler(req, res) {
   ];
 
   let lastError = null;
+  // Stay inside the 60s function budget: a hung model must not eat the
+  // whole window (that produced gateway 504s). Each attempt gets a
+  // bounded timeout; when time runs low we return the last error and
+  // the client retries the chunk.
+  const deadline = Date.now() + 52000;
+  const remaining = () => deadline - Date.now();
 
   for (const model of MODELS) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let thinkingOff = true;
+    let retried503 = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (remaining() < 7000) break;
       let response;
       try {
-        response = await callModel(model, parts, apiKey, attempt === 0);
+        const timeoutMs = Math.max(6000, Math.min(22000, remaining() - 1500));
+        response = await callModel(model, parts, apiKey, thinkingOff, timeoutMs);
       } catch (e) {
-        lastError = { status: 502, message: "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e) };
-        break; // network error — try next model
+        const timedOut = e && e.name === "AbortError";
+        lastError = {
+          status: timedOut ? 504 : 502,
+          message: timedOut
+            ? `Model ${model} အချိန်ကြာလွန်းပါသည် (timeout)`
+            : "Google သို့ ချိတ်ဆက်၍ မရပါ: " + (e && e.message ? e.message : e),
+        };
+        break; // network error / timeout — try next model
       }
 
       if (response.ok) {
@@ -144,9 +166,20 @@ export default async function handler(req, res) {
         message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})`,
       };
 
-      // A 400 on the first attempt is usually the thinking setting being
+      // A 400 with thinking off is usually the thinking setting being
       // rejected — retry the same model once without it.
-      if (response.status === 400 && attempt === 0) continue;
+      if (response.status === 400 && thinkingOff) {
+        thinkingOff = false;
+        continue;
+      }
+      // A 503 (Google high demand) is usually a brief spike: wait 6s and
+      // retry the SAME model once before falling through (original app's
+      // pattern), as long as the time budget allows.
+      if (response.status === 503 && !retried503 && remaining() > 16000) {
+        retried503 = true;
+        await new Promise((r) => setTimeout(r, 6000));
+        continue;
+      }
 
       const s = response.status;
       if (s === 400 || s === 404 || s === 429 || s >= 500) {
