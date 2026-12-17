@@ -90,6 +90,21 @@
   .range-row { display: flex; align-items: center; gap: 12px; }
   .range-row input[type=range] { flex: 1; min-width: 0; accent-color: #10b981; height: 28px; cursor: pointer; }
   .range-val { font-family: monospace; font-size: 12px; color: #a7f3d0; min-width: 58px; text-align: right; }
+  .tab-row { display: flex; gap: 8px; margin: 4px 0 24px; }
+  .tab-btn { flex: 1; padding: 13px 10px; border-radius: 14px; border: 1px solid #1e293b; background: #0f172a; color: #94a3b8; font-weight: 800; font-size: 15px; cursor: pointer; }
+  .tab-btn.sel { background: rgba(30,41,59,1); border-color: rgba(6,182,212,.55); color: #a5f3fc; }
+  .pub-grid { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
+  @media (min-width: 1024px) { .pub-grid { grid-template-columns: 1fr 1fr; } .pub-wide { grid-column: 1 / -1; } }
+  .pub-grid > * { min-width: 0; }
+  .pub-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .pub-title { font-size: 14px; font-weight: 700; }
+  .copy-btn { padding: 6px 12px; border-radius: 8px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer; font-size: 12px; font-weight: 700; flex: none; }
+  .copy-btn:hover { background: #334155; color: #fff; }
+  .pub-body { font-size: 14px; line-height: 1.8; color: #e2e8f0; white-space: pre-wrap; word-break: break-word; }
+  .pub-body ol { margin: 0; padding-left: 22px; }
+  .upload-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .file-btn { padding: 10px 14px; border-radius: 10px; background: #1e293b; color: #e2e8f0; border: 1px solid #334155; cursor: pointer; font-size: 13px; font-weight: 700; }
+  .file-btn:hover { background: #334155; }
   .chip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chip {
     padding: 9px 6px; border-radius: 12px; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -210,6 +225,11 @@
     <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS</p>
     <button id="installBtn" type="button">📲 App အဖြစ် သွင်းမည် (Install)</button>
   </header>
+
+  <div class="tab-row">
+    <button class="tab-btn sel" id="tabBtnAudio" type="button">🎙️ TTS</button>
+    <button class="tab-btn" id="tabBtnPublish" type="button">📦 Publish Kit</button>
+  </div>
 
   <!-- ================= AUDIO TAB ================= -->
   <section id="tabAudio">
@@ -342,6 +362,38 @@
           <div id="historyList" style="display:flex; flex-direction:column; gap:10px;"></div>
         </div>
       </div>
+    </div>
+  </section>
+
+  <!-- ================= PUBLISH KIT TAB ================= -->
+  <section id="tabPublish" class="hidden">
+    <div class="card stack-sm">
+      <div>
+        <label class="lbl">📜 Script (SRT / TXT — paste လုပ်ပါ သို့မဟုတ် upload တင်ပါ)</label>
+        <textarea id="scriptText" rows="10" style="resize:vertical; font-size:15px; line-height:1.7;" placeholder="SRT သို့မဟုတ် TXT စာသားကို ဤနေရာတွင် paste လုပ်ပါ..."></textarea>
+      </div>
+      <div class="upload-row">
+        <label class="file-btn" for="scriptFile">📁 SRT / TXT Upload</label>
+        <input type="file" id="scriptFile" accept=".srt,.txt,text/plain" class="hidden" />
+        <button class="clear-btn" id="clearScriptBtn" type="button">🗑️ ရှင်းမည်</button>
+      </div>
+      <div>
+        <label class="lbl">🖼️ Thumbnail အရွယ်</label>
+        <select id="kitAspect">
+          <option value="16:9">16:9 (YouTube)</option>
+          <option value="9:16">9:16 (Shorts)</option>
+        </select>
+      </div>
+      <button class="btn-main btn-audio" id="genKitBtn" type="button" disabled>📦 Publish Kit ထုတ်မည်</button>
+      <div class="progress-text" id="kitProgress"></div>
+      <div class="error-box" id="kitError"></div>
+    </div>
+
+    <div id="publishOutput" class="hidden">
+      <div class="upload-row" style="margin-top:16px; justify-content:flex-end;">
+        <button class="copy-btn" id="copyAllKitBtn" type="button">📋 အားလုံး Copy</button>
+      </div>
+      <div class="pub-grid" id="kitGrid"></div>
     </div>
   </section>
 
@@ -879,6 +931,136 @@ $('installBtn').addEventListener('click', async () => {
   $('installBtn').style.display = 'none';
 });
 window.addEventListener('appinstalled', () => { $('installBtn').style.display = 'none'; });
+
+/* ================= TABS ================= */
+function setTab(name) {
+  $('tabBtnAudio').className = 'tab-btn' + (name === 'audio' ? ' sel' : '');
+  $('tabBtnPublish').className = 'tab-btn' + (name === 'publish' ? ' sel' : '');
+  $('tabAudio').classList.toggle('hidden', name !== 'audio');
+  $('tabPublish').classList.toggle('hidden', name !== 'publish');
+}
+$('tabBtnAudio').addEventListener('click', () => setTab('audio'));
+$('tabBtnPublish').addEventListener('click', () => setTab('publish'));
+
+/* ================= PUBLISH KIT ================= */
+let currentKit = null;
+function updateKitBtn() { $('genKitBtn').disabled = $('scriptText').value.trim().length < 30; }
+$('scriptText').addEventListener('input', updateKitBtn);
+$('clearScriptBtn').addEventListener('click', () => { $('scriptText').value = ''; updateKitBtn(); });
+$('scriptFile').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    $('scriptText').value = String(reader.result || '');
+    updateKitBtn();
+    showToast('ဖိုင် တင်ပြီးပါပြီ: ' + f.name, 'success');
+  };
+  reader.onerror = () => showToast('ဖိုင် ဖတ်လို့ မရပါ', 'error');
+  reader.readAsText(f);
+  e.target.value = '';
+});
+async function copyText(t) {
+  try {
+    await navigator.clipboard.writeText(t);
+    showToast('ကူးပြီးပါပြီ', 'success');
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = t;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); showToast('ကူးပြီးပါပြီ', 'success'); }
+    catch (e2) { showToast('Copy လုပ်လို့ မရပါ', 'error'); }
+    document.body.removeChild(ta);
+  }
+}
+function kitCard(title, bodyValue, copyValue, wide, asList) {
+  const card = document.createElement('div');
+  card.className = 'card' + (wide ? ' pub-wide' : '');
+  const head = document.createElement('div');
+  head.className = 'pub-head';
+  const t = document.createElement('div');
+  t.className = 'pub-title';
+  t.textContent = title;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'copy-btn';
+  btn.textContent = '📋 Copy';
+  btn.addEventListener('click', () => copyText(copyValue));
+  head.appendChild(t); head.appendChild(btn);
+  const body = document.createElement('div');
+  body.className = 'pub-body';
+  if (asList) {
+    const ol = document.createElement('ol');
+    bodyValue.forEach((line) => {
+      const li = document.createElement('li');
+      li.textContent = line;
+      ol.appendChild(li);
+    });
+    body.appendChild(ol);
+  } else {
+    body.textContent = bodyValue;
+  }
+  card.appendChild(head); card.appendChild(body);
+  return card;
+}
+function renderKit(kit) {
+  currentKit = kit;
+  const grid = $('kitGrid');
+  grid.innerHTML = '';
+  grid.appendChild(kitCard('🎣 Hooks', kit.hooks, kit.hooks.join('\n'), false, true));
+  grid.appendChild(kitCard('🇲🇲 Titles (MY)', kit.titlesMy, kit.titlesMy.join('\n'), false, true));
+  grid.appendChild(kitCard('🇬🇧 Titles (EN)', kit.titlesEn, kit.titlesEn.join('\n'), false, true));
+  grid.appendChild(kitCard('📝 Description', kit.description, kit.description, false, false));
+  grid.appendChild(kitCard('🏷️ Tags', kit.tags.join(', '), kit.tags.join(', '), false, false));
+  grid.appendChild(kitCard('#️⃣ Hashtags', kit.hashtags.join(' '), kit.hashtags.join(' '), false, false));
+  grid.appendChild(kitCard('🖼️ Thumbnail Prompt', kit.thumbnailPrompt, kit.thumbnailPrompt, true, false));
+  $('publishOutput').classList.remove('hidden');
+}
+$('copyAllKitBtn').addEventListener('click', () => {
+  if (!currentKit) return;
+  const k = currentKit;
+  copyText([
+    '🎣 Hooks\n' + k.hooks.join('\n'),
+    '🇲🇲 Titles (MY)\n' + k.titlesMy.join('\n'),
+    '🇬🇧 Titles (EN)\n' + k.titlesEn.join('\n'),
+    '📝 Description\n' + k.description,
+    '🏷️ Tags\n' + k.tags.join(', '),
+    '#️⃣ Hashtags\n' + k.hashtags.join(' '),
+    '🖼️ Thumbnail Prompt\n' + k.thumbnailPrompt
+  ].join('\n\n'));
+});
+async function generateKit() {
+  const text = $('scriptText').value.trim();
+  if (text.length < 30) { showToast('Script အရင် ထည့်ပါ', 'error'); return; }
+  hideError('kitError');
+  const btn = $('genKitBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin">⏳</span> ထုတ်နေပါသည်...';
+  $('kitProgress').textContent = 'Gemini ဖြင့် Publish Kit ထုတ်နေသည်…';
+  try {
+    const res = await fetch('/api/publish-kit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, aspect: $('kitAspect').value })
+    });
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok) {
+      throw new Error((data && data.message) ? data.message : ('Server အမှား (HTTP ' + res.status + ')'));
+    }
+    renderKit(data.kit);
+    $('kitProgress').textContent = '';
+    showToast('Publish Kit ထုတ်ပြီးပါပြီ', 'success');
+  } catch (err) {
+    console.error(err);
+    $('kitProgress').textContent = '';
+    showError('kitError', 'Publish Kit ထုတ်ရာတွင် အမှားရှိပါသည်။ ' + (err && err.message ? '(' + err.message + ')' : ''), generateKit);
+  } finally {
+    btn.innerHTML = '📦 Publish Kit ထုတ်မည်';
+    updateKitBtn();
+  }
+}
+$('genKitBtn').addEventListener('click', generateKit);
 
 /* ================= SERVICE WORKER ================= */
 if ('serviceWorker' in navigator) {
