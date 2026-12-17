@@ -105,6 +105,12 @@
   .upload-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .file-btn { padding: 10px 14px; border-radius: 10px; background: #1e293b; color: #e2e8f0; border: 1px solid #334155; cursor: pointer; font-size: 13px; font-weight: 700; }
   .file-btn:hover { background: #334155; }
+  .dropzone { border: 2px dashed #334155; border-radius: 14px; padding: 28px 16px; text-align: center; cursor: pointer; color: #94a3b8; transition: border-color .15s, background .15s; }
+  .dropzone:hover, .dropzone.drag { border-color: rgba(6,182,212,.6); background: rgba(6,182,212,.06); color: #cbd5e1; }
+  .dropzone .dz-icon { font-size: 34px; margin-bottom: 8px; }
+  .file-info { font-size: 13px; color: #94a3b8; line-height: 1.7; word-break: break-word; }
+  .file-info b { color: #e2e8f0; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
   .chip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chip {
     padding: 9px 6px; border-radius: 12px; font-size: 12px; font-weight: 700; cursor: pointer;
@@ -228,6 +234,7 @@
 
   <div class="tab-row">
     <button class="tab-btn sel" id="tabBtnAudio" type="button">🎙️ TTS</button>
+    <button class="tab-btn" id="tabBtnTranscribe" type="button">🎧 Transcribe</button>
     <button class="tab-btn" id="tabBtnPublish" type="button">📦 Publish Kit</button>
   </div>
 
@@ -361,6 +368,38 @@
           </div>
           <div id="historyList" style="display:flex; flex-direction:column; gap:10px;"></div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= TRANSCRIBE TAB ================= -->
+  <section id="tabTranscribe" class="hidden">
+    <div class="card stack-sm">
+      <div>
+        <label class="lbl">🎧 Audio File (MP3 · WAV · M4A · FLAC · OGG)</label>
+        <div class="dropzone" id="trDropzone">
+          <div class="dz-icon">🎧</div>
+          <div>Audio file ကို ဒီနေရာ ဆွဲချပါ<br>သို့မဟုတ် နှိပ်၍ file ရွေးပါ</div>
+        </div>
+        <input type="file" id="trFile" accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg" class="hidden" />
+      </div>
+      <div class="file-info" id="trFileInfo"></div>
+      <button class="btn-main btn-audio" id="trBtn" type="button" disabled>🎙️ Transcribe လုပ်မည်</button>
+      <div class="progress-text" id="trProgress"></div>
+      <div class="error-box" id="trError"></div>
+    </div>
+
+    <div class="card stack-sm hidden" id="trOutput" style="margin-top:16px;">
+      <div class="pub-head">
+        <div class="pub-title">📜 Transcript <span id="trSegCount" style="color:#94a3b8; font-weight:400;"></span></div>
+      </div>
+      <textarea id="trText" rows="14" readonly style="resize:vertical; font-size:14px; line-height:1.8;"></textarea>
+      <div class="btn-row">
+        <button class="copy-btn" id="trCopyBtn" type="button">📋 Copy</button>
+        <button class="copy-btn" id="trDlTxtBtn" type="button">⬇️ TXT</button>
+        <button class="copy-btn" id="trDlSrtBtn" type="button">⬇️ SRT</button>
+        <button class="copy-btn" id="trToPublishBtn" type="button">📦 Publish Kit သို့ ပို့မည်</button>
+        <button class="copy-btn" id="trToTtsBtn" type="button">🎙️ TTS သို့ ပို့မည်</button>
       </div>
     </div>
   </section>
@@ -935,11 +974,14 @@ window.addEventListener('appinstalled', () => { $('installBtn').style.display = 
 /* ================= TABS ================= */
 function setTab(name) {
   $('tabBtnAudio').className = 'tab-btn' + (name === 'audio' ? ' sel' : '');
+  $('tabBtnTranscribe').className = 'tab-btn' + (name === 'transcribe' ? ' sel' : '');
   $('tabBtnPublish').className = 'tab-btn' + (name === 'publish' ? ' sel' : '');
   $('tabAudio').classList.toggle('hidden', name !== 'audio');
+  $('tabTranscribe').classList.toggle('hidden', name !== 'transcribe');
   $('tabPublish').classList.toggle('hidden', name !== 'publish');
 }
 $('tabBtnAudio').addEventListener('click', () => setTab('audio'));
+$('tabBtnTranscribe').addEventListener('click', () => setTab('transcribe'));
 $('tabBtnPublish').addEventListener('click', () => setTab('publish'));
 
 /* ================= PUBLISH KIT ================= */
@@ -1061,6 +1103,514 @@ async function generateKit() {
   }
 }
 $('genKitBtn').addEventListener('click', generateKit);
+
+/* ================= TRANSCRIBE =================
+   Ported from AChan's Burmese Audio Transcriber
+   (achannaung.github.io/transcribe): decode to mono 16kHz, split into
+   5-minute MP3 chunks (lamejs 48kbps; 1-minute WAV chunks if MP3
+   encoding is unavailable), 3 chunks in parallel, [HH:MM:SS] 5-second
+   grid transcript + sentence-aligned SRT. Difference: chunks go to our
+   server endpoint, so no Gemini key entry is needed. */
+const TR_SEG_SECONDS = 5;
+const TR_CHUNK_SEC = 300;
+const TR_WAV_CHUNK_SEC = 60;
+const TR_CONCURRENCY = 3;
+const TR_MAX_DUR = 3600;
+let trFile = null;
+let trDuration = null;
+let trChunkTexts = null;   // cached per-chunk results so a retry resumes
+let trChunkKey = '';       // file identity the cache belongs to
+let trSegments = null;
+let trSrt = '';
+
+function trTimeToSec(t) {
+  const p = t.split(':').map(Number);
+  if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+  if (p.length === 2) return p[0] * 60 + p[1];
+  return NaN;
+}
+function trSecToTime(s) {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return [h, m, sec].map(n => String(n).padStart(2, '0')).join(':');
+}
+function trFmtBytes(b) {
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(b / 1024)) + ' KB';
+}
+function trGetDuration(file) {
+  return new Promise(res => {
+    try {
+      const url = URL.createObjectURL(file);
+      const a = new Audio();
+      a.preload = 'metadata';
+      a.onloadedmetadata = () => { URL.revokeObjectURL(url); res(Number.isFinite(a.duration) && a.duration > 0 ? a.duration : null); };
+      a.onerror = () => { URL.revokeObjectURL(url); res(null); };
+      a.src = url;
+    } catch (e) { res(null); }
+  });
+}
+async function trDecodeToMono16k(file) {
+  const ab = await file.arrayBuffer();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  let buf = null;
+  try {
+    const ctx = new AC({ sampleRate: 16000 });
+    try { buf = await ctx.decodeAudioData(ab.slice(0)); }
+    finally { if (ctx.close) ctx.close(); }
+  } catch (e) { buf = null; }
+  if (!buf) {
+    const ctx = new AC();
+    try { buf = await ctx.decodeAudioData(ab.slice(0)); }
+    finally { if (ctx.close) ctx.close(); }
+  }
+  if (buf.sampleRate !== 16000) {
+    const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buf.duration * 16000)), 16000);
+    const src = off.createBufferSource();
+    src.buffer = buf;
+    src.connect(off.destination);
+    src.start(0);
+    buf = await off.startRendering();
+  }
+  const ch0 = buf.getChannelData(0);
+  if (buf.numberOfChannels === 1) return ch0;
+  const out = new Float32Array(ch0.length);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const ch = buf.getChannelData(c);
+    for (let i = 0; i < out.length; i++) out[i] += ch[i] / buf.numberOfChannels;
+  }
+  return out;
+}
+function trEncodeWavChunk(mono, startSec, lenSec) {
+  const sr = 16000;
+  const start = Math.floor(startSec * sr);
+  const len = Math.min(Math.floor(lenSec * sr), mono.length - start);
+  const dataLen = Math.max(0, len);
+  const buf = new ArrayBuffer(44 + dataLen * 2);
+  const v = new DataView(buf);
+  const wstr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wstr(0, 'RIFF'); v.setUint32(4, 36 + dataLen * 2, true); wstr(8, 'WAVE');
+  wstr(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  wstr(36, 'data'); v.setUint32(40, dataLen * 2, true);
+  for (let i = 0; i < dataLen; i++) {
+    const s = Math.max(-1, Math.min(1, mono[start + i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+let trLamePromise = null;
+function trLoadLame() {
+  if (window.lamejs && window.lamejs.Mp3Encoder) return Promise.resolve(true);
+  if (!trLamePromise) {
+    trLamePromise = new Promise(res => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js';
+      s.onload = () => res(!!(window.lamejs && window.lamejs.Mp3Encoder));
+      s.onerror = () => res(false);
+      document.head.appendChild(s);
+    });
+  }
+  return trLamePromise;
+}
+function trEncodeMp3Chunk(mono, startSec, lenSec) {
+  try {
+    const sr = 16000;
+    const start = Math.floor(startSec * sr);
+    const len = Math.min(Math.floor(lenSec * sr), mono.length - start);
+    if (len <= 0) return null;
+    const pcm = new Int16Array(len);
+    for (let i = 0; i < len; i++) {
+      const s = Math.max(-1, Math.min(1, mono[start + i]));
+      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    const enc = new window.lamejs.Mp3Encoder(1, sr, 48);
+    const out = [];
+    for (let i = 0; i < len; i += 1152) {
+      const d = enc.encodeBuffer(pcm.subarray(i, Math.min(i + 1152, len)));
+      if (d.length) out.push(new Uint8Array(d));
+    }
+    const tail = enc.flush();
+    if (tail.length) out.push(new Uint8Array(tail));
+    let total = 0;
+    for (const u of out) total += u.length;
+    if (!total) return null;
+    const bytes = new Uint8Array(total);
+    let off = 0;
+    for (const u of out) { bytes.set(u, off); off += u.length; }
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  } catch (e) {
+    console.error('MP3 encode failed, falling back to WAV:', e);
+    return null;
+  }
+}
+function trMergeConsecutive(segs) {
+  const out = [];
+  for (const s of segs) {
+    if (out.length && out[out.length - 1].start === s.start) {
+      out[out.length - 1].text += ' ' + s.text;
+    } else {
+      out.push({ start: s.start, text: s.text });
+    }
+  }
+  return out;
+}
+function trParseTranscript(raw) {
+  const text = String(raw || '').replace(/\r\n?/g, '\n');
+  let segments = [];
+  const cueRe = /(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3})\s*\n((?:[^\n]+\n?)*)/g;
+  let m;
+  while ((m = cueRe.exec(text)) !== null) {
+    const lines = m[3].split('\n').map(l => l.trim()).filter(l => l && !/^\d+$/.test(l));
+    if (lines.length) {
+      const startStr = m[1].split(/[.,]/)[0];
+      const parts = startStr.split(':');
+      const start = parts.length === 2 ? '00:' + startStr : startStr;
+      segments.push({ start, text: lines.join(' ') });
+    }
+  }
+  if (!segments.length) {
+    const lineRe = /^(?:\[)?(\d{1,2}:\d{2}(?::\d{2})?)(?:\])?\s*(?:[-–—~]\s*)?(?:\]\s*)?(.*)$/gm;
+    while ((m = lineRe.exec(text)) !== null) {
+      const ts = m[1], rest = m[2].trim();
+      if (!rest) continue;
+      const parts = ts.split(':');
+      const start = parts.length === 2 ? '00:' + ts : ts;
+      segments.push({ start, text: rest });
+    }
+    segments = trMergeConsecutive(segments);
+  }
+  return segments;
+}
+function trClampTimestamps(segments, durationSec) {
+  if (!segments.length || !durationSec || durationSec <= 0) return { segments, scaled: false };
+  const secs = segments.map(s => trTimeToSec(s.start)).filter(Number.isFinite);
+  if (!secs.length) return { segments, scaled: false };
+  const maxTs = Math.max.apply(null, secs);
+  if (!(maxTs > durationSec * 1.15)) return { segments, scaled: false };
+  const k = durationSec / maxTs;
+  return {
+    segments: segments.map(s => {
+      const t = trTimeToSec(s.start);
+      return Number.isFinite(t) ? { start: trSecToTime(t * k), text: s.text } : s;
+    }),
+    scaled: true
+  };
+}
+function trSplitTextProportionally(text, n) {
+  if (n <= 1 || text.length < 2) return [text];
+  const parts = [];
+  let rest = text;
+  for (let k = n - 1; k >= 1; k--) {
+    const target = Math.round(rest.length / (k + 1));
+    let cut = -1;
+    const lo = Math.max(1, target - 15), hi = Math.min(rest.length - 1, target + 15);
+    for (let j = lo; j <= hi; j++) {
+      if (rest[j] === ' ' && (cut < 0 || Math.abs(j - target) < Math.abs(cut - target))) cut = j;
+    }
+    if (cut < 0) cut = target;
+    parts.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+    if (!rest) break;
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+function trBucketize5s(segs, durationSec) {
+  const items = segs
+    .map(s => ({ t: trTimeToSec(s.start), text: (s.text || '').trim() }))
+    .filter(s => Number.isFinite(s.t) && s.text)
+    .sort((a, b) => a.t - b.t);
+  if (!items.length) return segs;
+  const buckets = new Map();
+  const put = (t, text) => {
+    const b = Math.max(0, Math.floor(t / TR_SEG_SECONDS) * TR_SEG_SECONDS);
+    buckets.set(b, buckets.has(b) ? buckets.get(b) + ' ' + text : text);
+  };
+  for (let i = 0; i < items.length; i++) {
+    const start = items[i].t;
+    let end;
+    if (i + 1 < items.length) end = items[i + 1].t;
+    else if (durationSec && durationSec > start) end = durationSec;
+    else end = start + TR_SEG_SECONDS;
+    if (end <= start) end = start + TR_SEG_SECONDS;
+    const span = end - start;
+    const nParts = Math.min(24, Math.ceil(span / TR_SEG_SECONDS), Math.max(1, Math.floor(items[i].text.length / 10)));
+    if (nParts <= 1) { put(start, items[i].text); continue; }
+    const parts = trSplitTextProportionally(items[i].text, nParts);
+    for (let k = 0; k < parts.length; k++) if (parts[k]) put(start + k * TR_SEG_SECONDS, parts[k]);
+  }
+  return [...buckets.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([t, text]) => ({ start: trSecToTime(t), text }));
+}
+function trSplitSentences(text) {
+  const out = [];
+  const re = /[^။!?…]+[။!?…]+["”’']?|[^။!?…]+$/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const t = m[0].trim();
+    if (t) out.push(t);
+  }
+  return out.length ? out : [text.trim()].filter(Boolean);
+}
+function trWrapCueText(text) {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (t.length <= 48) return t;
+  const mid = t.length / 2;
+  let cut = -1;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === ' ' || t[i] === '၊') {
+      const c = t[i] === ' ' ? i : i + 1;
+      if (cut < 0 || Math.abs(c - mid) < Math.abs(cut - mid)) cut = c;
+    }
+  }
+  if (cut <= 0 || cut >= t.length) return t;
+  return t.slice(0, cut).trim() + '\n' + t.slice(cut).trim();
+}
+function trBuildSrtCues(segments, durationSec) {
+  const wins = segments
+    .map(s => ({ t: trTimeToSec(s.start), text: (s.text || '').trim() }))
+    .filter(w => Number.isFinite(w.t) && w.text)
+    .sort((a, b) => a.t - b.t);
+  if (!wins.length) return [];
+  const winEnd = i => (i + 1 < wins.length ? wins[i + 1].t : (durationSec && durationSec > wins[i].t ? durationSec : wins[i].t + TR_SEG_SECONDS));
+  const atoms = [];
+  wins.forEach((w, i) => {
+    const pieces = trSplitSentences(w.text);
+    const total = pieces.reduce((n, p) => n + p.length, 0) || 1;
+    let t = w.t;
+    pieces.forEach((piece, j) => {
+      const e = j === pieces.length - 1 ? winEnd(i) : t + (winEnd(i) - w.t) * (piece.length / total);
+      atoms.push({ start: t, end: e, text: piece, ends: /[။!?…]$/.test(piece) });
+      t = e;
+    });
+  });
+  if (!atoms.length) return [];
+  const cues = [];
+  let cur = null;
+  const flush = () => { if (cur) { cues.push(cur); cur = null; } };
+  for (const a of atoms) {
+    if (!cur) cur = { start: a.start, end: a.end, text: a.text };
+    else { cur.text += ' ' + a.text; cur.end = a.end; }
+    if (a.ends || cur.end - cur.start >= 12 || cur.text.length >= 130) flush();
+  }
+  flush();
+  const out = [];
+  for (const c of cues) {
+    if (c.text.length <= 120 || c.end - c.start < 4) { out.push(c); continue; }
+    const parts = trSplitTextProportionally(c.text.replace(/\s+/g, ' '), Math.ceil(c.text.length / 70));
+    const totalChars = parts.reduce((n, p) => n + p.length, 0) || 1;
+    let t = c.start;
+    parts.forEach((p, i) => {
+      const e = i === parts.length - 1 ? c.end : t + (c.end - c.start) * (p.length / totalChars);
+      out.push({ start: t, end: e, text: p });
+      t = e;
+    });
+  }
+  for (let i = 0; i < out.length; i++) {
+    const nextStart = i + 1 < out.length ? out[i + 1].start : Infinity;
+    if (out[i].end <= out[i].start) out[i].end = out[i].start + 1;
+    if (out[i].end - out[i].start < 1.2) out[i].end = Math.min(out[i].start + 1.2, nextStart === Infinity ? out[i].start + 2 : nextStart);
+    if (out[i].end > nextStart) out[i].end = nextStart;
+    if (out[i].end <= out[i].start) out[i].end = out[i].start + 0.5;
+    out[i].text = trWrapCueText(out[i].text);
+  }
+  return out;
+}
+function trSrtTime(sec) {
+  sec = Math.max(0, sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+  const ms = Math.round((sec - Math.floor(sec)) * 1000);
+  const p = (n, l) => String(n).padStart(l, '0');
+  return p(h, 2) + ':' + p(m, 2) + ':' + p(s, 2) + ',' + p(ms, 3);
+}
+function trBuildSrt(segments, durationSec) {
+  const cues = trBuildSrtCues(segments, durationSec);
+  if (!cues.length) return '';
+  return cues.map((c, i) => (i + 1) + '\n' + trSrtTime(c.start) + ' --> ' + trSrtTime(c.end) + '\n' + c.text).join('\n\n') + '\n';
+}
+function trDownload(name, text) {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  const d = new Date();
+  const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '-' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+  a.href = URL.createObjectURL(blob);
+  a.download = name + '-' + stamp + (name === 'subtitle' ? '.srt' : '.txt');
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function trUploadChunk(audioBase64, mimeType, durationSec) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch('/api/transcribe-chunk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audioBase64, mimeType, durationSec })
+      });
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) return data.text;
+      lastErr = new Error((data && data.message) ? data.message : ('Server အမှား (HTTP ' + res.status + ')'));
+      lastErr.status = res.status;
+      if (res.status !== 429 && res.status < 500) throw lastErr;
+    } catch (e) {
+      if (e && e.status && e.status !== 429 && e.status < 500) throw e;
+      lastErr = e;
+    }
+    if (attempt < 2) await new Promise(r => setTimeout(r, attempt === 0 ? 4000 : 10000));
+  }
+  throw lastErr || new Error('Chunk upload ကျရှုံးပါသည်');
+}
+async function trRun() {
+  if (!trFile) return;
+  hideError('trError');
+  const btn = $('trBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin">⏳</span> Transcribe လုပ်နေပါသည်...';
+  try {
+    $('trProgress').textContent = '🔊 Audio ကို decode လုပ်နေသည်…';
+    const mono = await trDecodeToMono16k(trFile);
+    const totalSec = mono.length / 16000;
+    if (totalSec > TR_MAX_DUR) {
+      throw new Error('Audio က ' + Math.round(totalSec / 60) + ' မိနစ် ရှည်နေပါတယ် — ဒီ Tab က မိနစ် ၆၀ ထိပဲ ရပါတယ်။ အပိုင်းခွဲပြီး တင်ပါ။');
+    }
+    trDuration = totalSec;
+    const useMp3 = await trLoadLame();
+    const chunkSec = useMp3 ? TR_CHUNK_SEC : TR_WAV_CHUNK_SEC;
+    const n = Math.max(1, Math.ceil(totalSec / chunkSec));
+    const key = trFile.name + ':' + trFile.size + ':' + chunkSec;
+    if (trChunkKey !== key || !trChunkTexts || trChunkTexts.length !== n) {
+      trChunkKey = key;
+      trChunkTexts = new Array(n).fill(null);
+    }
+    let done = trChunkTexts.filter(Boolean).length;
+    const showProg = () => { $('trProgress').textContent = '🧠 Transcribing… ' + done + '/' + n + ' chunks ပြီးပြီ' + (useMp3 ? ' (MP3 mode)' : ' (WAV mode)'); };
+    showProg();
+    const queue = [];
+    for (let i = 0; i < n; i++) if (!trChunkTexts[i]) queue.push(i);
+    const workers = Array.from({ length: Math.min(TR_CONCURRENCY, queue.length) }, async () => {
+      while (queue.length) {
+        const i = queue.shift();
+        const start = i * chunkSec;
+        const len = Math.min(chunkSec, totalSec - start);
+        let b64 = null, mime = 'audio/wav';
+        if (useMp3) {
+          b64 = trEncodeMp3Chunk(mono, start, len);
+          if (b64) mime = 'audio/mp3';
+        }
+        if (!b64) {
+          // WAV fallback: keep each upload under the server body limit by
+          // splitting this span into 1-minute sub-chunks.
+          const subTexts = [];
+          for (let s = 0; s < len; s += TR_WAV_CHUNK_SEC) {
+            const subLen = Math.min(TR_WAV_CHUNK_SEC, len - s);
+            subTexts.push(await trUploadChunk(trEncodeWavChunk(mono, start + s, subLen), 'audio/wav', subLen));
+          }
+          trChunkTexts[i] = subTexts.map((t, j) => {
+            const off = j * TR_WAV_CHUNK_SEC;
+            return trParseTranscript(t).map(seg => '[' + trSecToTime(trTimeToSec(seg.start) + off) + '] ' + seg.text).join('\n');
+          }).join('\n');
+        } else {
+          trChunkTexts[i] = await trUploadChunk(b64, mime, len);
+        }
+        done++;
+        showProg();
+      }
+    });
+    await Promise.all(workers);
+    const merged = [];
+    let scaled = false;
+    for (let i = 0; i < n; i++) {
+      const chunkLen = Math.min(chunkSec, totalSec - i * chunkSec);
+      let segs = trParseTranscript(trChunkTexts[i]);
+      const cl = trClampTimestamps(segs, chunkLen);
+      segs = cl.segments;
+      if (cl.scaled) scaled = true;
+      const off = i * chunkSec;
+      for (const s of segs) merged.push({ start: trSecToTime(trTimeToSec(s.start) + off), text: s.text });
+    }
+    if (!merged.length) throw new Error('Transcription မှ timestamp မရပါ — ထပ်စမ်းကြည့်ပါ။');
+    trSegments = trBucketize5s(merged, totalSec);
+    trSrt = trBuildSrt(trSegments, totalSec);
+    $('trText').value = trSegments.map(s => '[' + s.start + '] ' + s.text).join('\n');
+    $('trSegCount').textContent = '— ' + trSegments.length + ' segments';
+    $('trOutput').classList.remove('hidden');
+    $('trProgress').textContent = '✅ Transcribe ပြီးပါပြီ — ' + trSegments.length + ' segments' +
+      (scaled ? ' (⚠️ timestamp များ အချိုးကျ ပြင်ဆင်ထားသည်)' : '');
+    showToast('Transcribe ပြီးပါပြီ', 'success');
+  } catch (err) {
+    console.error(err);
+    $('trProgress').textContent = '';
+    showError('trError', 'Transcribe လုပ်ရာတွင် အမှားရှိပါသည်။ ' + (err && err.message ? '(' + err.message + ')' : '') +
+      ' ပြီးထားတဲ့ chunk တွေကို မှတ်ထားပေးလို့ ထပ်နှိပ်ရင် ကျန်တာပဲ ဆက်လုပ်မယ်။', trRun);
+  } finally {
+    btn.innerHTML = '🎙️ Transcribe လုပ်မည်';
+    btn.disabled = !trFile;
+  }
+}
+function trSetFile(file) {
+  if (!file) return;
+  trFile = file;
+  trDuration = null;
+  $('trBtn').disabled = false;
+  $('trFileInfo').innerHTML = '';
+  const b = document.createElement('b');
+  b.textContent = file.name;
+  $('trFileInfo').appendChild(b);
+  $('trFileInfo').appendChild(document.createTextNode(' · ' + trFmtBytes(file.size)));
+  trGetDuration(file).then(d => {
+    if (d && trFile === file) {
+      trDuration = d;
+      const mins = d >= 3600 ? (d / 3600).toFixed(1) + ' hr' : Math.round(d / 60) + ' min';
+      $('trFileInfo').appendChild(document.createTextNode(' · ' + mins +
+        (d > 360 ? ' (အပိုင်းခွဲ၍ တစ်ပြိုင်နက် transcribe လုပ်မည် ⚡)' : '')));
+    }
+  });
+}
+$('trDropzone').addEventListener('click', () => $('trFile').click());
+$('trFile').addEventListener('change', (e) => {
+  trSetFile(e.target.files && e.target.files[0]);
+  e.target.value = '';
+});
+['dragover', 'dragenter'].forEach(ev => $('trDropzone').addEventListener(ev, (e) => {
+  e.preventDefault();
+  $('trDropzone').classList.add('drag');
+}));
+['dragleave', 'drop'].forEach(ev => $('trDropzone').addEventListener(ev, (e) => {
+  e.preventDefault();
+  $('trDropzone').classList.remove('drag');
+}));
+$('trDropzone').addEventListener('drop', (e) => {
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  trSetFile(f);
+});
+$('trBtn').addEventListener('click', trRun);
+$('trCopyBtn').addEventListener('click', () => copyText($('trText').value));
+$('trDlTxtBtn').addEventListener('click', () => { if ($('trText').value) trDownload('transcript', $('trText').value); });
+$('trDlSrtBtn').addEventListener('click', () => { if (trSrt) trDownload('subtitle', trSrt); });
+$('trToPublishBtn').addEventListener('click', () => {
+  if (!trSrt) return;
+  $('scriptText').value = trSrt;
+  updateKitBtn();
+  setTab('publish');
+  showToast('SRT ကို Publish Kit ထဲ ပို့ပြီးပါပြီ', 'success');
+});
+$('trToTtsBtn').addEventListener('click', () => {
+  if (!trSegments || !trSegments.length) return;
+  $('audioText').value = trSegments.map(s => s.text).join(' ');
+  $('audioText').dispatchEvent(new Event('input', { bubbles: true }));
+  setTab('audio');
+  showToast('စာသားကို TTS ထဲ ပို့ပြီးပါပြီ', 'success');
+});
 
 /* ================= SERVICE WORKER ================= */
 if ('serviceWorker' in navigator) {
