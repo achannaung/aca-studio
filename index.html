@@ -234,7 +234,7 @@
 
   <header class="top">
     <h1>🎙️ AChan AI Studio</h1>
-    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v17</p>
+    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v18</p>
     <button id="installBtn" type="button">📲 App အဖြစ် သွင်းမည် (Install)</button>
   </header>
 
@@ -541,16 +541,18 @@ function base64ToBytes(base64) {
 // onsets as bright hiss bursts ("ရှဲ ရှဲ", analysed from AChan's
 // sample 2026-12-18: bursts 60-140ms, >60% energy above 6kHz,
 // while vowels have ~0% there). Dynamically attenuate only the
-// high band when it dominates, plus a gentle 7kHz low-pass.
+// high band when it dominates, plus a 5.5kHz low-pass. v17
+// settings (fc4k/thresh0.15/7kHz) still left audible hiss on his
+// listen; v18 is stronger (fc2.5k/thresh0.06/-24dB/5.5kHz).
 // Speech band is untouched (verified on the sample: burst level
 // down up to 5dB, vowel RMS unchanged).
 function deessSamples(samples, sampleRate) {
-  const alpha = 1 - Math.exp(-2 * Math.PI * 4000 / sampleRate);
-  const aEnv = 1 - Math.exp(-2 * Math.PI * 80 / sampleRate);
-  const aAtt = 1 - Math.exp(-2 * Math.PI * 300 / sampleRate);
-  const aRel = 1 - Math.exp(-2 * Math.PI * 40 / sampleRate);
-  const floor = Math.pow(10, -18 / 20);
-  const w0 = 2 * Math.PI * 7000 / sampleRate;
+  const alpha = 1 - Math.exp(-2 * Math.PI * 2500 / sampleRate);
+  const aEnv = 1 - Math.exp(-2 * Math.PI * 100 / sampleRate);
+  const aAtt = 1 - Math.exp(-2 * Math.PI * 400 / sampleRate);
+  const aRel = 1 - Math.exp(-2 * Math.PI * 50 / sampleRate);
+  const floor = Math.pow(10, -24 / 20);
+  const w0 = 2 * Math.PI * 5500 / sampleRate;
   const cosw = Math.cos(w0), aq = Math.sin(w0) / (2 * 0.7071);
   const b0 = (1 - cosw) / 2, b1 = 1 - cosw, b2 = (1 - cosw) / 2;
   const a0 = 1 + aq, a1 = -2 * cosw, a2 = 1 - aq;
@@ -565,7 +567,7 @@ function deessSamples(samples, sampleRate) {
     totEnv2 += aEnv * (x * x - totEnv2);
     const hfEnv = Math.sqrt(Math.max(hfEnv2, 1e-12));
     const totEnv = Math.sqrt(Math.max(totEnv2, 1e-12));
-    let target = Math.min(1, 0.15 * totEnv / Math.max(hfEnv, 1e-9));
+    let target = Math.min(1, 0.06 * totEnv / Math.max(hfEnv, 1e-9));
     if (target < floor) target = floor;
     gain += (target < gain ? aAtt : aRel) * (target - gain);
     const y = low + high * gain;
