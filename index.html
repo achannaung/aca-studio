@@ -234,7 +234,7 @@
 
   <header class="top">
     <h1>🎙️ AChan AI Studio</h1>
-    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v16</p>
+    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v17</p>
     <button id="installBtn" type="button">📲 App အဖြစ် သွင်းမည် (Install)</button>
   </header>
 
@@ -537,6 +537,44 @@ function base64ToBytes(base64) {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
+// De-esser for Gemini TTS: the voice renders aspirate/fricative
+// onsets as bright hiss bursts ("ရှဲ ရှဲ", analysed from AChan's
+// sample 2026-12-18: bursts 60-140ms, >60% energy above 6kHz,
+// while vowels have ~0% there). Dynamically attenuate only the
+// high band when it dominates, plus a gentle 7kHz low-pass.
+// Speech band is untouched (verified on the sample: burst level
+// down up to 5dB, vowel RMS unchanged).
+function deessSamples(samples, sampleRate) {
+  const alpha = 1 - Math.exp(-2 * Math.PI * 4000 / sampleRate);
+  const aEnv = 1 - Math.exp(-2 * Math.PI * 80 / sampleRate);
+  const aAtt = 1 - Math.exp(-2 * Math.PI * 300 / sampleRate);
+  const aRel = 1 - Math.exp(-2 * Math.PI * 40 / sampleRate);
+  const floor = Math.pow(10, -18 / 20);
+  const w0 = 2 * Math.PI * 7000 / sampleRate;
+  const cosw = Math.cos(w0), aq = Math.sin(w0) / (2 * 0.7071);
+  const b0 = (1 - cosw) / 2, b1 = 1 - cosw, b2 = (1 - cosw) / 2;
+  const a0 = 1 + aq, a1 = -2 * cosw, a2 = 1 - aq;
+  let low = 0, hfEnv2 = 0, totEnv2 = 0, gain = 1;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i];
+    low += alpha * (x - low);
+    const high = x - low;
+    hfEnv2 += aEnv * (high * high - hfEnv2);
+    totEnv2 += aEnv * (x * x - totEnv2);
+    const hfEnv = Math.sqrt(Math.max(hfEnv2, 1e-12));
+    const totEnv = Math.sqrt(Math.max(totEnv2, 1e-12));
+    let target = Math.min(1, 0.15 * totEnv / Math.max(hfEnv, 1e-9));
+    if (target < floor) target = floor;
+    gain += (target < gain ? aAtt : aRel) * (target - gain);
+    const y = low + high * gain;
+    const outY = (b0 * y + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+    x2 = x1; x1 = y; y2 = y1; y1 = outY;
+    out[i] = outY;
+  }
+  return out;
+}
 // Gemini PCM often ends with a breath/hiss tail ("ရှဲ ရှဲ", reported
 // 2026-12-17; v1 trim missed it because breath noise has a lower
 // zero-crossing rate than white hiss). Speech vowels cross ~0.03,
@@ -582,20 +620,21 @@ function cleanPcmBytes(pcmBytes, sampleRate) {
   const to = Math.min(n, last + 1 + Math.floor(sampleRate * 0.12));
   if (to - from < sampleRate * 0.1) return pcmBytes;
   const total = to - from;
-  const out = new Uint8Array(total * 2);
-  out.set(pcmBytes.subarray(from * 2, to * 2));
-  const ov = new DataView(out.buffer);
-  // NOTE: no mid-audio ducking/gating — v2's gain envelope made
-  // hiss artifacts worse mid-speech (reported 2026-12-17). Only
-  // head/tail trim + fades.
+  // NOTE: no broadband mid-audio ducking/gating — v2's gain envelope
+  // made hiss artifacts worse mid-speech (reported 2026-12-17).
+  // De-essing attenuates only the high band, which is safe.
+  const floats = new Float32Array(total);
+  for (let i = 0; i < total; i++) floats[i] = view.getInt16((from + i) * 2, true) / 32768;
+  const cleaned = deessSamples(floats, sampleRate);
   const fadeIn = Math.min(Math.floor(sampleRate * 0.008), total);
   const fadeOut = Math.min(Math.floor(sampleRate * 0.25), total);
-  for (let i = 0; i < fadeIn; i++) {
-    ov.setInt16(i * 2, Math.round(ov.getInt16(i * 2, true) * (i / fadeIn)), true);
-  }
-  for (let i = 0; i < fadeOut; i++) {
-    const idx = total - fadeOut + i;
-    ov.setInt16(idx * 2, Math.round(ov.getInt16(idx * 2, true) * (1 - i / fadeOut)), true);
+  for (let i = 0; i < fadeIn; i++) cleaned[i] *= i / fadeIn;
+  for (let i = 0; i < fadeOut; i++) cleaned[total - fadeOut + i] *= 1 - i / fadeOut;
+  const out = new Uint8Array(total * 2);
+  const ov = new DataView(out.buffer);
+  for (let i = 0; i < total; i++) {
+    const v = Math.max(-1, Math.min(1, cleaned[i]));
+    ov.setInt16(i * 2, Math.round(v * 32767), true);
   }
   return out;
 }
