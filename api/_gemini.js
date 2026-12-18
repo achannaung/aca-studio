@@ -131,12 +131,19 @@ export function buildKeyPlan(input, builtinModels, kind) {
   const serverEntry = serverKey
     ? { source: "server", apiKey: serverKey, models: builtinModels }
     : null;
+  // For TTS, the builtin ladder is the known-good voice/model combo
+  // (server-key era sounded clean); a discovered model on the user's
+  // key sounded hissy (reported 2026-12-18). Try builtin models
+  // first on the user key too, discovered ones as fallback. Text
+  // endpoints keep discovered-first (newer models preferred).
+  const userEntryModels =
+    kind === "tts"
+      ? [...builtinModels, ...userModels.filter((m) => !builtinModels.includes(m))]
+      : userModels.length
+        ? userModels
+        : builtinModels;
   const userEntry = userKey
-    ? {
-        source: "user",
-        apiKey: userKey,
-        models: userModels.length ? userModels : builtinModels,
-      }
+    ? { source: "user", apiKey: userKey, models: userEntryModels }
     : null;
   const userFirst = input && input.keyPriority === "user-first";
   const ordered = userFirst
