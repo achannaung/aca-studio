@@ -398,6 +398,13 @@ function synthesize(text, voiceName, prosody) {
 }
 
 export default async function handler(req, res) {
+  // CORS: allow browser apps (e.g. Burmese Dub Studio Space) to call this.
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
   if (req.method !== "POST") {
     return res.status(405).json({ ok: false, code: "METHOD", message: "POST only" });
   }
@@ -411,7 +418,12 @@ export default async function handler(req, res) {
   }
 
   const text = (input.text || "").trim();
-  const voiceName = VOICES[input.voice] || VOICES.thiha;
+  // Accept "thiha"/"nilar" and full names ("my-MM-NilarNeural") alike —
+  // full names used to fall through to Thiha silently.
+  const voiceKey = String(input.voice || "").toLowerCase().includes("nilar")
+    ? "nilar"
+    : "thiha";
+  const voiceName = VOICES[voiceKey];
 
   if (!text) {
     return res.status(400).json({ ok: false, code: "NO_TEXT", message: "စာသား မပါပါ" });
