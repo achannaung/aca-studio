@@ -63,11 +63,21 @@ export default async function handler(req, res) {
   };
 
   let lastError = null;
-  const dl = makeDeadline();
+  // Bigger client chunks (450 chars) need a longer single attempt.
+  const dl = makeDeadline(52000, 40000);
 
-  for (const entry of plan) {
-    let quotaHit = false;
-    for (const model of entry.models) {
+  // Quota is per model per project, so loop models outer / keys
+  // inner: a 429 on one key tries the other key on the SAME model
+  // (keeps the voice consistent), and only when every key is
+  // quota-blocked on that model does it fall to the next model,
+  // whose free quota is separate (2026-12-28 quota report).
+  const allModels = [];
+  for (const entry of plan)
+    for (const m of entry.models) if (!allModels.includes(m)) allModels.push(m);
+
+  for (const model of allModels) {
+    for (const entry of plan) {
+      if (!entry.models.includes(model)) continue;
       let retried503 = false;
       for (let attempt = 0; attempt < 2; attempt++) {
         if (dl.remaining() < 7000) break;
@@ -118,9 +128,9 @@ export default async function handler(req, res) {
           message: `HTTP ${response.status}${detail ? ": " + String(detail).slice(0, 300) : ""} (model: ${model})` + keyLabel(entry.source, plan.length),
         };
 
-        // Quota exhausted on this key — switch to the other key at once.
+        // Quota exhausted for this model on this key — try the
+        // other key on the same model, then the next model.
         if (response.status === 429) {
-          quotaHit = true;
           break;
         }
         if (response.status === 503 && !retried503 && dl.remaining() > 16000) {
@@ -135,7 +145,6 @@ export default async function handler(req, res) {
         }
         return res.status(st).json({ ok: false, code: "GOOGLE_ERROR", status: st, message: lastError.message });
       }
-      if (quotaHit) break;
     }
     if (dl.remaining() < 8000) break;
   }

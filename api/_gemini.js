@@ -154,12 +154,12 @@ export function buildKeyPlan(input, builtinModels, kind) {
 }
 
 // 52s working budget inside the 60s function limit.
-export function makeDeadline(ms = 52000) {
+export function makeDeadline(ms = 52000, maxAttempt = 22000) {
   const deadline = Date.now() + ms;
   return {
     remaining: () => deadline - Date.now(),
     attemptTimeout: () =>
-      Math.max(6000, Math.min(22000, deadline - Date.now() - 1500)),
+      Math.max(6000, Math.min(maxAttempt, deadline - Date.now() - 1500)),
   };
 }
 

@@ -234,7 +234,7 @@
 
   <header class="top">
     <h1>🎙️ AChan AI Studio</h1>
-    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v19</p>
+    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v20</p>
     <button id="installBtn" type="button">📲 App အဖြစ် သွင်းမည် (Install)</button>
   </header>
 
@@ -673,17 +673,21 @@ function encodeWavFromAudioBuffer(buffer) {
   }
   return new Blob([out], { type: 'audio/wav' });
 }
-/* Split text into sentence chunks (on ။ and newlines), each ≲180 chars, order preserved. */
-function splitChunks(text) {
+/* Split text into sentence chunks (on ။ and newlines), each ≲maxLen
+   chars, order preserved. Gemini uses bigger chunks (450): free-tier
+   TTS quota is only ~10-15 requests/day/model, so 180-char chunks
+   burned a whole day's quota on one script (reported 2026-12-28). */
+function splitChunks(text, maxLen) {
+  maxLen = maxLen || 180;
   const rawParts = text.split(/(?<=[။\n])/).map(s => s.trim()).filter(Boolean);
   const pieces = [];
   for (const part of rawParts) {
-    if (part.length <= 180) { pieces.push(part); continue; }
+    if (part.length <= maxLen) { pieces.push(part); continue; }
     // Very long sentence: split further on ၊ or hard-cut.
     let rest = part;
-    while (rest.length > 180) {
-      let cut = rest.lastIndexOf('၊', 180);
-      if (cut < 60) cut = 180;
+    while (rest.length > maxLen) {
+      let cut = rest.lastIndexOf('၊', maxLen);
+      if (cut < 60) cut = maxLen;
       pieces.push(rest.slice(0, cut + (rest[cut] === '၊' ? 1 : 0)).trim());
       rest = rest.slice(cut + (rest[cut] === '၊' ? 1 : 0)).trim();
     }
@@ -693,7 +697,7 @@ function splitChunks(text) {
   let cur = '';
   for (const p of pieces) {
     if (!cur) { cur = p; }
-    else if ((cur + ' ' + p).length <= 180) { cur = cur + ' ' + p; }
+    else if ((cur + ' ' + p).length <= maxLen) { cur = cur + ' ' + p; }
     else { chunks.push(cur); cur = p; }
   }
   if (cur) chunks.push(cur);
@@ -929,7 +933,7 @@ async function generateAudio() {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') await audioCtx.resume();
 
-    const chunks = splitChunks(text);
+    const chunks = splitChunks(text, engine === 'gemini' ? 450 : 180);
     const buffers = [];
     for (let i = 0; i < chunks.length; i++) {
       const pct = setProgress('audioProgress', (i / chunks.length) * 100,
