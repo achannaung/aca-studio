@@ -234,7 +234,7 @@
 
   <header class="top">
     <h1>🎙️ AChan AI Studio</h1>
-    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v20</p>
+    <p>မြန်မာစာသားမှ အသံ ဖန်တီးပါ — Nara Mini (အခမဲ့)၊ Gemini နှင့် Edge TTS · v21</p>
     <button id="installBtn" type="button">📲 App အဖြစ် သွင်းမည် (Install)</button>
   </header>
 
@@ -267,6 +267,7 @@
 
   <div class="tab-row">
     <button class="tab-btn sel" id="tabBtnAudio" type="button">🎙️ TTS</button>
+    <button class="tab-btn" id="tabBtnClone" type="button">🎤 Voice Clone</button>
     <button class="tab-btn" id="tabBtnTranscribe" type="button">🎧 Transcribe</button>
     <button class="tab-btn" id="tabBtnPublish" type="button">📦 Publish Kit</button>
   </div>
@@ -400,6 +401,54 @@
             <button class="btn-sub" id="clearHistoryBtn" type="button" style="padding:6px 12px; font-size:12px;">🗑️ အကုန်ဖျက်</button>
           </div>
           <div id="historyList" style="display:flex; flex-direction:column; gap:10px;"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= VOICE CLONE TAB ================= -->
+  <section id="tabClone" class="hidden">
+    <div class="grid-audio">
+      <div class="stack">
+        <div class="card stack-sm">
+          <div>
+            <label class="lbl">🎤 အသံနမူနာ (Reference Voice)</label>
+            <input type="file" id="cloneRefInput" accept="audio/*" class="hidden">
+            <button class="btn-sub" id="cloneRefBtn" type="button" style="width:100%;">📁 အသံ file ရွေးမည် (၁၀–၃၀ စက္ကန့်)</button>
+            <div class="file-info" id="cloneRefInfo">အသံနမူနာ မရွေးရသေးပါ။ ကိုယ့်အသံ (သို့) ခွင့်ပြုချက်ရထားတဲ့ အသံပဲ သုံးပါ။ File က ဒီ device ထဲမှာပဲ သိမ်းထားပြီး server ကို မပို့ပါ။</div>
+            <audio id="cloneRefAudio" controls class="hidden" style="width:100%;"></audio>
+            <button class="btn-sub hidden" id="cloneRefDeleteBtn" type="button">🗑️ အသံနမူနာ ဖျက်မည်</button>
+          </div>
+          <div>
+            <label class="lbl">🔊 Base အသံ (Edge TTS)</label>
+            <select id="cloneBaseVoice">
+              <option value="thiha">Thiha (အမျိုးသား)</option>
+              <option value="nilar">Nilar (အမျိုးသမီး)</option>
+            </select>
+            <div class="file-info">အသံနမူနာနဲ့ ကျား/မ တူတဲ့ base ရွေးရင် ပိုတူပါတယ်။</div>
+          </div>
+        </div>
+        <p class="attribution">Voice conversion: OpenVoice V2 tone-color converter (MyShell, MIT) — ONNX int8 build by moonbox-dev. Conversion runs entirely in your browser; no audio is uploaded.</p>
+      </div>
+
+      <div class="stack">
+        <div class="card">
+          <label class="lbl">✍️ Clone အသံနဲ့ ဖတ်မယ့် စာသား</label>
+          <div class="textarea-wrap">
+            <textarea id="cloneText" rows="10" style="height:260px; resize:none; font-size:17px; line-height:1.7; padding-bottom:60px;" placeholder="Clone လုပ်ထားတဲ့ အသံနဲ့ ဖတ်စေချင်တဲ့ မြန်မာစာသား ရိုက်ထည့်ပါ..."></textarea>
+            <div class="textarea-tools">
+              <span class="char-count"><span id="cloneCharCount">0</span> စာလုံး</span>
+              <button class="clear-btn" id="cloneClearBtn" type="button" title="ရှင်းမည်">🗑️</button>
+            </div>
+          </div>
+        </div>
+        <div class="card stack-sm">
+          <button class="btn-main" id="cloneGenBtn" type="button">🎤 Clone အသံ ထုတ်မည်</button>
+          <div id="cloneProgress"></div>
+          <div class="file-info" id="cloneModelInfo">ပထမတစ်ခါ model 34MB download ရပါမယ် (နောက်ပိုင်း cache မှ သုံးမယ်)။ ဖုန်းမှာ တစ်ပိုင်းကို ၁၅–၃၀ စက္ကန့် ကြာနိုင်ပါတယ်။</div>
+          <div id="cloneError"></div>
+          <audio id="cloneAudio" controls class="hidden" style="width:100%;"></audio>
+          <a class="btn-sub hidden" id="cloneDownload" download="voice-clone.wav" style="text-align:center; text-decoration:none;">⬇️ WAV Download</a>
         </div>
       </div>
     </div>
@@ -877,11 +926,13 @@ async function fetchGeminiChunk(chunk) {
   const pcmBytes = cleanPcmBytes(base64ToBytes(data.audioBase64), rate);
   return pcmToWavArrayBuffer(pcmBytes, rate);
 }
-async function fetchEdgeChunk(chunk) {
+async function fetchEdgeChunk(chunk, voiceOverride) {
   const res = await fetch('/api/tts-edge', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: chunk, voice: edgeVoice, rate: edgeRate, pitch: edgePitch, normalize: $('edgeNormalizeToggle').checked })
+    body: JSON.stringify(voiceOverride
+      ? { text: chunk, voice: voiceOverride, rate: 1, pitch: 0, normalize: true }
+      : { text: chunk, voice: edgeVoice, rate: edgeRate, pitch: edgePitch, normalize: $('edgeNormalizeToggle').checked })
   });
   const data = await res.json().catch(() => null);
   if (!data || !data.ok) {
@@ -1020,8 +1071,13 @@ let histDbPromise = null;
 function histDb() {
   if (!histDbPromise) {
     histDbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open('aca-studio', 1);
-      req.onupgradeneeded = () => { req.result.createObjectStore('tts-history', { keyPath: 'id', autoIncrement: true }); };
+      const req = indexedDB.open('aca-studio', 2);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('tts-history'))
+          req.result.createObjectStore('tts-history', { keyPath: 'id', autoIncrement: true });
+        if (!req.result.objectStoreNames.contains('clone-ref'))
+          req.result.createObjectStore('clone-ref', { keyPath: 'id' });
+      };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -1246,15 +1302,396 @@ function clearProgress(id) { $(id).innerHTML = ''; }
 /* ================= TABS ================= */
 function setTab(name) {
   $('tabBtnAudio').className = 'tab-btn' + (name === 'audio' ? ' sel' : '');
+  $('tabBtnClone').className = 'tab-btn' + (name === 'clone' ? ' sel' : '');
   $('tabBtnTranscribe').className = 'tab-btn' + (name === 'transcribe' ? ' sel' : '');
   $('tabBtnPublish').className = 'tab-btn' + (name === 'publish' ? ' sel' : '');
   $('tabAudio').classList.toggle('hidden', name !== 'audio');
+  $('tabClone').classList.toggle('hidden', name !== 'clone');
   $('tabTranscribe').classList.toggle('hidden', name !== 'transcribe');
   $('tabPublish').classList.toggle('hidden', name !== 'publish');
 }
 $('tabBtnAudio').addEventListener('click', () => setTab('audio'));
+$('tabBtnClone').addEventListener('click', () => setTab('clone'));
 $('tabBtnTranscribe').addEventListener('click', () => setTab('transcribe'));
 $('tabBtnPublish').addEventListener('click', () => setTab('publish'));
+
+/* ================= VOICE CLONE (OpenVoice V2 ONNX, in-browser) =================
+   Burner-style: Edge Thiha/Nilar base speech -> OpenVoice V2 tone-color
+   converter (int8 ONNX, moonbox-dev build) running in a Web Worker via
+   onnxruntime-web. Reference audio never leaves the device. Models are
+   downloaded once from Hugging Face and kept in Cache Storage. */
+const CLONE_MODEL_BASE = 'https://huggingface.co/moonbox-dev/OpenVoiceV2-ONNX/resolve/main/int8/';
+const CLONE_ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+const CLONE_SR = 22050;
+
+const cloneWorkerSrc = `
+importScripts('${CLONE_ORT_BASE}ort.wasm.min.js');
+ort.env.wasm.wasmPaths = '${CLONE_ORT_BASE}';
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+let encSession = null, convSession = null;
+const N_FFT = 1024, HOP = 256;
+const HANN = new Float32Array(N_FFT);
+for (let i = 0; i < N_FFT; i++) HANN[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N_FFT);
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { const tr = re[i]; re[i] = re[j]; re[j] = tr; const ti = im[i]; im[i] = im[j]; im[j] = ti; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cwr = 1, cwi = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const ur = re[i + k], ui = im[i + k];
+        const vr = re[i + k + len / 2] * cwr - im[i + k + len / 2] * cwi;
+        const vi = re[i + k + len / 2] * cwi + im[i + k + len / 2] * cwr;
+        re[i + k] = ur + vr; im[i + k] = ui + vi;
+        re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+        const nwr = cwr * wr - cwi * wi; cwi = cwr * wi + cwi * wr; cwr = nwr;
+      }
+    }
+  }
+}
+/* spectrogram_torch(center=False): reflect pad 384, periodic Hann,
+   sqrt(re^2+im^2+1e-6). Returns {data: [513*T] freq-major, frames}. */
+function spectrogram(pcm) {
+  const pad = (N_FFT - HOP) / 2;
+  const x = new Float32Array(pcm.length + pad * 2);
+  for (let i = 0; i < pad; i++) x[i] = pcm[Math.min(pad - i, pcm.length - 1)];
+  x.set(pcm, pad);
+  for (let i = 0; i < pad; i++) x[pad + pcm.length + i] = pcm[Math.max(pcm.length - 2 - i, 0)];
+  const frames = 1 + Math.floor((x.length - N_FFT) / HOP);
+  const spec = new Float32Array(513 * frames);
+  const re = new Float64Array(N_FFT), im = new Float64Array(N_FFT);
+  for (let t = 0; t < frames; t++) {
+    const off = t * HOP;
+    for (let i = 0; i < N_FFT; i++) { re[i] = x[off + i] * HANN[i]; im[i] = 0; }
+    fft(re, im);
+    for (let f = 0; f < 513; f++) spec[f * frames + t] = Math.sqrt(re[f] * re[f] + im[f] * im[f] + 1e-6);
+  }
+  return { spec, frames };
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+self.onmessage = async (e) => {
+  const m = e.data;
+  try {
+    if (m.type === 'init') {
+      encSession = await ort.InferenceSession.create(m.encoder, { executionProviders: ['wasm'] });
+      convSession = await ort.InferenceSession.create(m.converter, { executionProviders: ['wasm'] });
+      self.postMessage({ type: 'ready', threads: ort.env.wasm.numThreads });
+    } else if (m.type === 'embed') {
+      const { spec, frames } = spectrogram(m.pcm);
+      const tSpec = new Float32Array(513 * frames);
+      for (let f = 0; f < 513; f++) for (let t = 0; t < frames; t++) tSpec[t * 513 + f] = spec[f * frames + t];
+      const out = await encSession.run({ spec: new ort.Tensor('float32', tSpec, [1, frames, 513]) });
+      const se = out[Object.keys(out)[0]].data;
+      self.postMessage({ type: 'embedded', id: m.id, se: new Float32Array(se) });
+    } else if (m.type === 'convert') {
+      const { spec, frames } = spectrogram(m.pcm);
+      const rnd = mulberry32(m.seed || 0);
+      const noise = new Float32Array(192 * frames);
+      for (let i = 0; i < noise.length; i += 2) {
+        const u = Math.max(rnd(), 1e-9), v = rnd();
+        const r = Math.sqrt(-2 * Math.log(u)), th = 2 * Math.PI * v;
+        noise[i] = r * Math.cos(th);
+        if (i + 1 < noise.length) noise[i + 1] = r * Math.sin(th);
+      }
+      const out = await convSession.run({
+        spec: new ort.Tensor('float32', spec, [1, 513, frames]),
+        noise: new ort.Tensor('float32', noise, [1, 192, frames]),
+        src_se: new ort.Tensor('float32', m.srcSe, [1, 256, 1]),
+        tgt_se: new ort.Tensor('float32', m.tgtSe, [1, 256, 1]),
+      });
+      const wav = out[Object.keys(out)[0]].data;
+      self.postMessage({ type: 'converted', id: m.id, wav: new Float32Array(wav) });
+    }
+  } catch (err) {
+    self.postMessage({ type: 'error', id: m.id, message: String(err && err.message ? err.message : err) });
+  }
+};
+`;
+
+let cloneWorker = null;
+let cloneWorkerReady = null;
+let cloneMsgId = 0;
+const clonePending = new Map();
+
+async function cloneFetchModel(name, onProgress) {
+  const url = CLONE_MODEL_BASE + name;
+  let cache = null;
+  try { cache = await caches.open('aca-clone-models-v1'); } catch (e) { /* cache unavailable */ }
+  if (cache) {
+    const hit = await cache.match(url);
+    if (hit) { if (onProgress) onProgress(1); return await hit.arrayBuffer(); }
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Model download မရပါ (HTTP ' + res.status + ')');
+  const total = Number(res.headers.get('content-length')) || 0;
+  const reader = res.body.getReader();
+  const parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    got += value.length;
+    if (onProgress && total) onProgress(got / total);
+  }
+  const buf = new Uint8Array(got);
+  let off = 0;
+  for (const p of parts) { buf.set(p, off); off += p.length; }
+  if (cache) {
+    try { await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } })); } catch (e) { /* quota */ }
+  }
+  return buf.buffer;
+}
+
+function cloneEnsureWorker(onProgress) {
+  if (cloneWorkerReady) return cloneWorkerReady;
+  cloneWorkerReady = (async () => {
+    const encoder = await cloneFetchModel('ref_encoder.onnx', (p) => onProgress && onProgress(p * 0.05));
+    const converter = await cloneFetchModel('converter.onnx', (p) => onProgress && onProgress(0.05 + p * 0.95));
+    const blob = new Blob([cloneWorkerSrc], { type: 'text/javascript' });
+    cloneWorker = new Worker(URL.createObjectURL(blob));
+    cloneWorker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'ready') { const r = clonePending.get('init'); if (r) { clonePending.delete('init'); r.resolve(m); } return; }
+      const p = clonePending.get(m.id);
+      if (!p) return;
+      clonePending.delete(m.id);
+      if (m.type === 'error') p.reject(new Error(m.message));
+      else p.resolve(m);
+    };
+    cloneWorker.onerror = (e) => {
+      const r = clonePending.get('init');
+      if (r) { clonePending.delete('init'); r.reject(new Error('Worker error: ' + (e.message || 'unknown'))); }
+    };
+    await new Promise((resolve, reject) => {
+      clonePending.set('init', { resolve, reject });
+      cloneWorker.postMessage({ type: 'init', encoder, converter }, [encoder, converter]);
+    });
+  })().catch((e) => { cloneWorkerReady = null; throw e; });
+  return cloneWorkerReady;
+}
+
+function cloneCall(msg, transfer) {
+  return new Promise((resolve, reject) => {
+    const id = ++cloneMsgId;
+    clonePending.set(id, { resolve, reject });
+    cloneWorker.postMessage(Object.assign({ id }, msg), transfer || []);
+  });
+}
+
+async function cloneDecodeTo22050(arrayBuffer) {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const decoded = await audioCtx.decodeAudioData(arrayBuffer);
+  const len = Math.ceil(decoded.duration * CLONE_SR);
+  const off = new OfflineAudioContext(1, len, CLONE_SR);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start();
+  const rendered = await off.startRendering();
+  return rendered.getChannelData(0).slice(0);
+}
+
+function cloneEncodeWav(pcm, rate) {
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const wstr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wstr(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); wstr(8, 'WAVE');
+  wstr(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  wstr(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  let o = 44;
+  for (let i = 0; i < pcm.length; i++, o += 2) {
+    const s = Math.max(-1, Math.min(1, pcm[i]));
+    v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+/* Reference voice storage (IndexedDB 'clone-ref', single record) */
+let cloneRefBlob = null;
+let cloneRefName = '';
+let cloneRefUrl = null;
+let cloneTgtSe = null;
+
+async function cloneRefSave(blob, name) {
+  const db = await histDb();
+  await histReq(db.transaction('clone-ref', 'readwrite').objectStore('clone-ref').put({ id: 'ref', blob, name }));
+}
+async function cloneRefLoad() {
+  try {
+    const db = await histDb();
+    const rec = await histReq(db.transaction('clone-ref', 'readonly').objectStore('clone-ref').get('ref'));
+    if (rec && rec.blob) { cloneRefBlob = rec.blob; cloneRefName = rec.name || 'reference'; cloneShowRef(); }
+  } catch (e) { console.warn('clone ref load failed', e); }
+}
+async function cloneRefClear() {
+  const db = await histDb();
+  await histReq(db.transaction('clone-ref', 'readwrite').objectStore('clone-ref').delete('ref'));
+}
+function cloneShowRef() {
+  const info = $('cloneRefInfo');
+  const audio = $('cloneRefAudio');
+  if (cloneRefUrl) { URL.revokeObjectURL(cloneRefUrl); cloneRefUrl = null; }
+  if (cloneRefBlob) {
+    cloneRefUrl = URL.createObjectURL(cloneRefBlob);
+    audio.src = cloneRefUrl;
+    audio.classList.remove('hidden');
+    $('cloneRefDeleteBtn').classList.remove('hidden');
+    info.textContent = '✅ ' + cloneRefName + ' — device ထဲမှာ သိမ်းထားပြီး နောက်တစ်ခါ ပြန်ရွေးစရာ မလိုပါ။';
+  } else {
+    audio.classList.add('hidden');
+    $('cloneRefDeleteBtn').classList.add('hidden');
+    info.textContent = 'အသံနမူနာ မရွေးရသေးပါ။ ကိုယ့်အသံ (သို့) ခွင့်ပြုချက်ရထားတဲ့ အသံပဲ သုံးပါ။ File က ဒီ device ထဲမှာပဲ သိမ်းထားပြီး server ကို မပို့ပါ။';
+  }
+}
+
+$('cloneRefBtn').addEventListener('click', () => $('cloneRefInput').click());
+$('cloneRefInput').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  try {
+    const pcm = await cloneDecodeTo22050(await f.arrayBuffer());
+    const dur = pcm.length / CLONE_SR;
+    if (dur < 3) { showToast('အသံနမူနာ တိုလွန်းပါတယ် — အနည်းဆုံး ၃ စက္ကန့် လိုပါတယ်', 'error'); return; }
+    cloneRefBlob = f;
+    cloneRefName = f.name + ' (' + dur.toFixed(1) + 's)';
+    cloneTgtSe = null;
+    await cloneRefSave(f, cloneRefName);
+    cloneShowRef();
+    if (dur > 60) showToast('နမူနာ ရှည်ပါတယ် — ပထမ ၆၀ စက္ကန့်ပဲ သုံးပါမယ်', 'info');
+  } catch (err) {
+    showToast('အသံ file ဖတ်မရပါ: ' + err.message, 'error');
+  }
+  e.target.value = '';
+});
+$('cloneRefDeleteBtn').addEventListener('click', async () => {
+  cloneRefBlob = null; cloneRefName = ''; cloneTgtSe = null;
+  await cloneRefClear();
+  cloneShowRef();
+});
+$('cloneText').addEventListener('input', () => { $('cloneCharCount').textContent = $('cloneText').value.length; });
+$('cloneClearBtn').addEventListener('click', () => { $('cloneText').value = ''; $('cloneCharCount').textContent = '0'; });
+
+let cloneOutUrl = null;
+$('cloneGenBtn').addEventListener('click', async () => {
+  const text = $('cloneText').value.trim();
+  if (!cloneRefBlob) { showToast('အသံနမူနာ အရင် ရွေးပေးပါ', 'error'); return; }
+  if (!text) { showToast('စာသား အရင် ထည့်ပေးပါ', 'error'); return; }
+  const btn = $('cloneGenBtn');
+  btn.disabled = true;
+  hideError('cloneError');
+  $('cloneAudio').classList.add('hidden');
+  $('cloneDownload').classList.add('hidden');
+  const setP = (pct, label) => {
+    const p = setProgress('cloneProgress', pct, label);
+    btn.innerHTML = '<span class="spin">⏳</span> ထုတ်နေပါသည်... ' + p + '%';
+  };
+  try {
+    setP(2, 'Model ပြင်နေသည်…');
+    await cloneEnsureWorker((p) => setP(2 + p * 28, 'Model download နေသည် (34MB)…'));
+    if (!cloneTgtSe) {
+      setP(32, 'အသံနမူနာ ဖတ်နေသည်…');
+      let refPcm = await cloneDecodeTo22050(await cloneRefBlob.arrayBuffer());
+      if (refPcm.length > CLONE_SR * 60) refPcm = refPcm.slice(0, CLONE_SR * 60);
+      const emb = await cloneCall({ type: 'embed', pcm: refPcm }, [refPcm.buffer]);
+      cloneTgtSe = emb.se;
+    }
+    const chunks = splitChunks(text, 180);
+    const baseParts = [];
+    let baseLen = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      setP(35 + (i / chunks.length) * 20, 'Base အသံ ထုတ်နေသည် (' + (i + 1) + '/' + chunks.length + ')…');
+      const wavBuf = await fetchEdgeChunk(chunks[i], $('cloneBaseVoice').value);
+      const pcm = await cloneDecodeTo22050(wavBuf);
+      baseParts.push(pcm);
+      baseLen += pcm.length;
+    }
+    const base = new Float32Array(baseLen);
+    let bo = 0;
+    for (const p of baseParts) { base.set(p, bo); bo += p.length; }
+    setP(57, 'Base အသံ ဖတ်နေသည်…');
+    const srcEmb = await cloneCall({ type: 'embed', pcm: base.slice(0) });
+    const srcSe = srcEmb.se;
+
+    /* Convert in 10s windows with 0.25s crossfade joins. */
+    const WIN = CLONE_SR * 10, OVER = Math.floor(CLONE_SR * 0.25), HOPW = WIN - OVER;
+    const starts = [];
+    for (let s = 0; s < base.length; s += HOPW) {
+      starts.push(s);
+      if (s + WIN >= base.length) break;
+    }
+    const out = new Float32Array(base.length + CLONE_SR);
+    const weight = new Float32Array(out.length);
+    for (let i = 0; i < starts.length; i++) {
+      setP(60 + (i / starts.length) * 38, 'Clone convert လုပ်နေသည် (' + (i + 1) + '/' + starts.length + ') — ဖုန်းမှာ ခဏကြာနိုင်ပါတယ်…');
+      const s = starts[i];
+      const seg = base.slice(s, Math.min(s + WIN, base.length));
+      const conv = await cloneCall({ type: 'convert', pcm: seg, srcSe, tgtSe: cloneTgtSe, seed: 0 }, [seg.buffer]);
+      const wav = conv.wav;
+      const n = Math.min(wav.length, out.length - s);
+      for (let j = 0; j < n; j++) {
+        let w = 1;
+        if (i > 0 && j < OVER) w = j / OVER;
+        if (i < starts.length - 1 && j >= n - OVER) w = Math.min(w, (n - j) / OVER);
+        out[s + j] += wav[j] * w;
+        weight[s + j] += w;
+      }
+    }
+    let outLen = base.length;
+    const finalPcm = new Float32Array(outLen);
+    let peak = 0;
+    for (let i = 0; i < outLen; i++) {
+      finalPcm[i] = weight[i] > 0 ? out[i] / weight[i] : 0;
+      const a = Math.abs(finalPcm[i]);
+      if (a > peak) peak = a;
+    }
+    if (peak > 0.98) {
+      const g = 0.98 / peak;
+      for (let i = 0; i < outLen; i++) finalPcm[i] *= g;
+    }
+    const blob = cloneEncodeWav(finalPcm, CLONE_SR);
+    if (cloneOutUrl) URL.revokeObjectURL(cloneOutUrl);
+    cloneOutUrl = URL.createObjectURL(blob);
+    const audio = $('cloneAudio');
+    audio.src = cloneOutUrl;
+    audio.classList.remove('hidden');
+    const dl = $('cloneDownload');
+    dl.href = cloneOutUrl;
+    dl.classList.remove('hidden');
+    setP(100, 'ပြီးပြီ');
+    try {
+      const d = new Date();
+      await histAdd({
+        ts: Date.now(), text: text.slice(0, 300),
+        meta: 'Voice Clone • ' + d.toLocaleDateString('en-GB') + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        blob,
+      });
+      renderHistory();
+    } catch (e) { console.warn('history save failed', e); }
+  } catch (err) {
+    showError('cloneError', 'Voice Clone မရပါ: ' + err.message);
+    clearProgress('cloneProgress');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🎤 Clone အသံ ထုတ်မည်';
+  }
+});
+cloneRefLoad();
+
 
 /* ================= PUBLISH KIT ================= */
 let currentKit = null;
